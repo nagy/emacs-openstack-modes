@@ -14,7 +14,7 @@ resource-specific modes can depend on it.
 |------------------------------------+------------------------------------------------------------------------------------------|
 | =LICENSE=                          | AGPLv3                                                                                   |
 | =flake.lock=                       | Pinned flake inputs                                                                      |
-| =flake.nix=                        | Nix flake with =melpaBuild=, runs ERT tests and checkdoc                                 |
+| =flake.nix=                        | Nix flake on the house Emacs part: melpaBuild, ERT, lint and treefmt                     |
 | =ol-openstack.el=                  | Org link type =openstack:= for resources                                                 |
 | =openstack-api.el=                 | REST layer: asynchronous request, timeout, cancellation and JSON                         |
 | =openstack-cli.el=                 | CLI layer: sync/async access to =openstack-program=                                      |
@@ -1074,17 +1074,21 @@ nix flake check    # ERT + lint + formatting
 nix fmt            # nixfmt via treefmt
 #+end_src
 
-The build byte-compiles the sources and the =test/= tree with
-warnings as errors, then runs the ERT suite over the
-=test/*-test.el= glob.  Tests live in =test/=, one file per source
-unit, and =test/openstack-test-helper.el= holds the shared helpers.
+The build byte-compiles the package with warnings as errors, then
+runs the ERT suite over the =test/*-test.el= glob.  Tests live in
+=test/=, one file per source unit, and
+=test/openstack-test-helper.el= holds the shared helpers.  The
+optional =openstack-evil.el= compiles against an evil the package
+does not depend on, so a user who never loads it installs nothing.
 =nix flake check= builds the package derivation itself (so the tests
-run there too) plus =checks.package-lint=, =checks.checkdoc= and the
-treefmt formatting check; both policy checks lint the test tree as
-well.
-=postPatch= rewrites =openstack-program= to the store path of the
-nixpkgs =openstackclient-full= binary.  The version follows
-=0-unstable-YYYY-MM-DD= from the last source commit.
+run there too) plus =checks.lint=, which runs package-lint and
+checkdoc over the package and the test tree, and the treefmt
+formatting check.
+A =;; NIX-EMACS-PROGRAM:= annotation above =openstack-program=
+rewrites its default to the store path of the nixpkgs
+=openstackclient-full= binary.  The version follows
+=0.1.0-unstable-YYYY-MM-DD=: the =Version:= header of
+=openstack.el= and the date of the last source commit.
 
 * License
 

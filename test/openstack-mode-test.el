@@ -2,6 +2,8 @@
 
 ;; Copyright (C) 2026  Daniel Nagy
 
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
 ;; This file is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU Affero General Public License as
 ;; published by the Free Software Foundation, either version 3 of the
@@ -205,14 +207,18 @@ symbol of a copied plain form has a definition there."
 (ert-deftest openstack-entry-library ()
   "The entry library provides the feature `openstack'.
 `use-package openstack' and its `:ensure' form need that feature,
-and the package name matches it, so the archive lookup succeeds."
+and the package name matches it, so the archive lookup succeeds.
+The header also declares magit-section, the one real dependency,
+so an archive install pulls it in."
   (let ((source (with-temp-buffer
                   (insert-file-contents
                    (openstack-test--source "openstack.el"))
                   (buffer-string))))
     (should (string-match-p "^;;; openstack\\.el --- " source))
     (should (string-match-p
-             "^;; Package-Requires: ((emacs \"30\\.1\"))$" source))
+             (concat "^;; Package-Requires: ((emacs \"30\\.1\") "
+                     "(magit-section \"3\\.0\\.0\"))$")
+             source))
     (dolist (library '("openstack-data" "openstack-mode" "openstack-read"
                        "openstack-resources" "openstack-console"))
       (should (string-match-p

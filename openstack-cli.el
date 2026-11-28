@@ -2,9 +2,9 @@
 
 ;; Copyright (C) 2026  Daniel Nagy
 
-;; Author: Daniel Nagy
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+;; Author: Daniel Nagy <danielnagy@posteo.de>
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: tools, convenience
 ;; URL: https://github.com/nagy/emacs-openstack-modes
 
@@ -84,6 +84,7 @@
   :prefix "openstack-cli-"
   :group 'openstack)
 
+;; NIX-EMACS-PROGRAM: openstack-program openstackclient-full openstack
 (defcustom openstack-program "openstack"
   "Path to the OpenStack command line client executable.
 This is the python-openstackclient program, normally installed

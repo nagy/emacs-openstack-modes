@@ -21,6 +21,15 @@ only the rules that span files.
 package. `test/openstack-test-helper.el` holds the shared helpers. For a run
 without Nix, see `README.org`, section "Building".
 
+`flake.nix` defers to the house Emacs flake part (`common.flakeModules.emacs`),
+so the header of `openstack.el` and the `;; NIX-EMACS-PROGRAM:` annotation are
+the only sources of version, metadata and the client's store path. Do not
+restate them in the flake. A secondary file may repeat the banner, but only
+`openstack.el` is read, so its `Version:` is the one to bump and its
+`Package-Requires:` the one to extend. Name a dependency in `packageRequires`
+only when users need it, and in `buildRequires` when only the build and the
+tests do.
+
 ## Rules
 
 - Dependencies point down through four layers: transport (`openstack-cli.el`,
