@@ -216,7 +216,7 @@ so an archive install pulls it in."
                   (buffer-string))))
     (should (string-match-p "^;;; openstack\\.el --- " source))
     (should (string-match-p
-             (concat "^;; Package-Requires: ((emacs \"30\\.1\") "
+             (concat "^;; Package-Requires: ((emacs \"31\\.1\") "
                      "(magit-section \"3\\.0\\.0\"))$")
              source))
     (dolist (library '("openstack-data" "openstack-mode" "openstack-read"

@@ -358,7 +358,7 @@ passes to its error callback."
                   (or (not deadline) (< (float-time) deadline)))
         (accept-process-output nil 0.05)))
     (cond
-     (failure (signal (car failure) (cdr failure)))
+     (failure (signal failure))
      (response response)
      (t (signal 'openstack-api-timeout
                 (list :url url :method (or method "GET")

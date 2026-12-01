@@ -148,7 +148,7 @@ and never demands a live process."
             (drain (symbol-function 'openstack-cli--drain)))
        (cl-letf (((symbol-function 'openstack-cli--drain)
                   (lambda (proc)
-                    (cl-incf drains)
+                    (incf drains)
                     (funcall drain proc))))
          (let ((data (cdr (should-error (openstack-cli-request '("server" "show" "abc"))
                                         :type 'openstack-cli-error))))
@@ -172,7 +172,7 @@ never demands a live process."
             (drain (symbol-function 'openstack-cli--drain)))
        (cl-letf (((symbol-function 'openstack-cli--drain)
                   (lambda (proc)
-                    (cl-incf drains)
+                    (incf drains)
                     (funcall drain proc))))
          (openstack-cli-async-request
           '("server" "show" "abc")

@@ -340,7 +340,7 @@ Call SUCCESS-FN with the parsed JSON output, or ERROR-FN with an
 TEXT, SUCCESS-FN receives the plain output as a string.  Return
 the client process."
   (let* ((cmd (openstack-cli--command args text))
-         (number (cl-incf openstack-cli--process-number))
+         (number (incf openstack-cli--process-number))
          (name (format "openstack-cli-%d" number))
          ;; Each request gets its own stdout and stderr buffer, killed
          ;; once the process is gone; concurrent requests therefore
@@ -360,7 +360,7 @@ the client process."
                   (error
                    (kill-buffer stdout-buffer)
                    (kill-buffer stderr-buffer)
-                   (signal (car err) (cdr err))))))
+                   (signal err)))))
       ;; Silence the stderr pump's default sentinel; its "finished"
       ;; message would otherwise clutter the echo area.
       (let ((stderr-proc (get-buffer-process stderr-buffer)))

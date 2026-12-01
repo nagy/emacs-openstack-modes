@@ -3,7 +3,7 @@
 ## Purpose
 
 `emacs-openstack-modes`: Emacs major modes that display OpenStack resources.
-License: AGPL-3.0-or-later.
+Emacs 31.1 or newer. License: AGPL-3.0-or-later.
 
 Read `README.org` first. It holds the usage, the library API, the design and the
 build notes. Every file opens with a `;;; Commentary:` that states the rules of
