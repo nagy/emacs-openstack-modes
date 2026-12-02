@@ -1,1070 +1,818 @@
 #+title:    emacs-openstack-modes - OpenStack resource modes for Emacs
 #+author:   Daniel Nagy
 #+language: en
+#+options:  toc:2
 
-Emacs major modes for displaying OpenStack resources.
+Emacs major modes for browsing [[https://docs.openstack.org/][OpenStack]] resources.
 
-Every OpenStack resource has a unique ID.  This repository starts
-with one base mode that handles the ID, so that future
-resource-specific modes can depend on it.
+=openstack= displays servers, volumes, images, networks, and other resources in sortable tables and detailed views.
+It follows relationships between resources, refreshes changing data asynchronously, and exports the fetched JSON.
+The interactive modes use [[https://docs.openstack.org/python-openstackclient/latest/][python-openstackclient]] and the standard OpenStack authentication environment.
 
-* Files
+New here? Start with [[*Quick start][Quick start]].
 
-| File                               | Purpose                                                                                  |
-|------------------------------------+------------------------------------------------------------------------------------------|
-| =LICENSE=                          | AGPLv3                                                                                   |
-| =flake.lock=                       | Pinned flake inputs                                                                      |
-| =flake.nix=                        | Nix flake on the house Emacs part: melpaBuild, ERT, lint and treefmt                     |
-| =ol-openstack.el=                  | Org link type =openstack:= for resources                                                 |
-| =openstack-api.el=                 | REST layer: asynchronous request, timeout, cancellation and JSON                         |
-| =openstack-cli.el=                 | CLI layer: sync/async access to =openstack-program=                                      |
-| =openstack-console.el=             | Console log view of a server, over the text path                                         |
-| =openstack-data.el=                | Data layer: the resource registry, sync and async show/list, the cache and the accessors |
-| =openstack-error.el=               | The package-wide parent condition =openstack-error=                                      |
-| =openstack-evil.el=                | Optional evil bindings for show and list buffers                                         |
-| =openstack-mode.el=                | Display layer: section-based base mode, collection base mode, the resource macro         |
-| =openstack-read.el=                | ID completion, type and name lookups                                                     |
-| =openstack-resources.el=           | The resource types, one macro call each                                                  |
-| =openstack-url.el=                 | =openstack:= URL scheme for =browse-url=                                                 |
-| =openstack-xref.el=                | xref backend: =M-.= on a resource ID                                                     |
-| =openstack.el=                     | Entry library: loads the data layer, the base mode, the cache and the resource types     |
+* Overview
 
-* Usage
+- Browse compute, storage, networking, identity, object storage, and load-balancer resources.
+- Open a resource from a table, a name or ID prompt, an Org link, a URL, or an ID at point.
+- Sort, resize, and filter list columns, and expand child resources below their parents.
+- Follow references between resources, climb to a parent, and walk between siblings.
+- Fold sections in a show buffer, inspect or export the raw JSON, and bookmark views.
+- Track status changes with faces, change highlighting, polling, and optional notifications.
+- Use the optional =openstack-xref=, =openstack-url=, =ol-openstack=, and =openstack-evil= integrations.
 
-The package installs as =openstack=, the same name as its entry
-library.  Requiring it loads the data layer, the base mode, the ID
-cache and the resource types:
+* Requirements
+
+- [[https://www.gnu.org/software/emacs/][Emacs]] 31.1 or newer.
+- [[https://github.com/magit/magit-section][magit-section]] 3.0.0 or newer.
+- =python-openstackclient= for access to a real cloud.
+- Standard OpenStack credentials, usually from an OpenRC file or environment variables.
+- [[https://github.com/emacs-evil/evil][Evil]] 1.14 or newer only when the optional Evil integration is wanted.
+
+The cloud-free demo needs neither =python-openstackclient= nor OpenStack credentials.
+The Nix package supplies the OpenStack client and rewrites =openstack-program= to its store path.
+
+* Installation
+
+The package name and its entry library are both =openstack=.
+
+** From a checkout
+
+With the Emacs dependencies already available, add the checkout to =load-path= and load the entry library:
 
 #+begin_src elisp
+(add-to-list 'load-path "/path/to/emacs-openstack-modes")
 (require 'openstack)
 #+end_src
 
-With =use-package=:
+** With use-package
 
 #+begin_src elisp
 (use-package openstack
+  ;; Add this when loading from a checkout:
+  ;; :load-path "/path/to/emacs-openstack-modes"
   :config
-  (setq openstack-refresh-interval 30))
+  (setq openstack-refresh-interval 30
+        openstack-web-base-url "https://horizon.example.org"))
 #+end_src
 
-=openstack-mode= stays a valid feature.  Requiring it loads only the
-base mode and the data layer, without the resource types.  The
-optional layers keep their own libraries: =openstack-xref=,
-=openstack-url=, =ol-openstack= and =openstack-evil=.
+** With Nix
 
-Commands:
+The flake builds one package that contains all modes and the OpenStack client.
+Use its package output in the usual Nix Emacs-package configuration, or build it locally:
 
-- =M-x openstack-mode= -- put the current buffer into the mode
-- =M-x openstack-display= -- display a resource by ID in a
-  dedicated buffer
-- =M-x openstack-open-id= -- display any resource; one prompt
-  completes the cached resources of every type
-- =M-x openstack-read-refresh= -- refill the cached resource
-  lists
-- =M-x openstack-console-log= -- display the console log of a
-  server
-- =M-x openstack-copy-id= (=c=) -- copy the ID of the resource
-  at point to the kill ring; with a prefix argument, copy the
-  =openstack:TYPE/ID= link instead
-- =M-x openstack-open-web= (=w=) -- open the dashboard page of
-  the resource at point
-- =M-x openstack-pop= (=p=) -- pop back to the buffer the
-  resource was displayed from
-- =M-x openstack-go-to-parent= (=dired-jump=,
-  =dired-up-directory=) -- open the view one level above the
-  current buffer
-- =M-x openstack-next-sibling= (=C-c C-n=) -- open the next
-  resource of the same collection
-- =M-x openstack-previous-sibling= (=C-c C-p=) -- open the
-  previous resource of the same collection
-- =TAB= -- fold or unfold the section at point: the title and
-  field table, a field, the =properties= block, an =addresses=
-  block or a record
-- =n=, =M-n= and =M-p= -- move between the sections of a show
-  buffer; =^= goes to the parent section and =1= to =4= show that
-  many levels of the tree.  =p= keeps =openstack-pop=.
-- =M-x openstack-export-json= -- write the last fetch to a JSON
-  file
+#+begin_src sh
+nix build
+#+end_src
 
-Customization (=M-x customize-group openstack=):
+** What loading loads
 
-- =openstack-buffer-name= -- prefix of the display buffer name;
-  the resource ID is appended
-- =openstack-web-base-url= -- base URL of the OpenStack
-  dashboard
-- =openstack-id-prefix= -- resource type path segments in the
-  dashboard URL
-- =openstack-url-suffix= -- path segments appended after the
-  resource ID (e.g. =/detail=)
-- =openstack-program= -- path to the =openstack= command line
-  client (python-openstackclient)
-- =openstack-resource-types= -- resource type, display mode and
-  display command of every derived mode
-- =openstack-resource-cache-ttl= -- seconds a cached
-  client answer stays valid; =nil= keeps it forever
-- =openstack-status-fields= -- fields rendered with a status
-  face (=status=, =vm_state=, =host_status=, =health_status=)
-- =openstack-status-faces= -- status value to face map
-- =openstack-date-fields= -- fields rendered with the
-  =openstack-date= face (=created_at=, =updated_at=,
-  =launched_at=, =terminated_at=, =deleted_at=, =timestamp=);
-  =nil= renders dates with the default face
-- =openstack-reference-fields= -- fields whose values name
-  other resources, one per line (=subnets= holds subnet IDs,
-  =project_id= one project ID)
-- =openstack-transitional-states= -- statuses that still
-  change, so their buffer polls faster
-- =openstack-refresh-fast-interval= -- seconds between refresh
-  while a status still changes; =openstack-refresh-interval=
-  stays the upper bound
+=(require 'openstack)= loads the data layer, the base modes, the ID cache, the console view, and every resource type.
+=openstack-mode= remains a valid feature for loading only the base mode and the data layer, without resource types.
+The optional layers keep their own libraries: =openstack-xref=, =openstack-url=, =ol-openstack=, and =openstack-evil=.
+=M-x openstack-mode= puts the current buffer into the base mode.
 
-* Finding resources
+* Quick start
 
-The display commands complete the resource ID from
-=openstack server list= and friends.  The prompt offers the name
-and the ID, so the name picks the resource:
+** Try it without a cloud
+
+The repository ships =mock-openstack=, a fake client that emits canned JSON.
+From an Emacs where =magit-section= is available, evaluate:
 
 #+begin_src elisp
-  (openstack-server-display)   ; M-x, then pick web-1
+(add-to-list 'load-path "/path/to/emacs-openstack-modes")
+(require 'openstack)
+(setq openstack-program
+      (expand-file-name "mock-openstack"
+                        "/path/to/emacs-openstack-modes"))
+(openstack-server-list-display)
 #+end_src
 
-A raw UUID typed at the prompt still works, and a failing client
-falls back to a plain prompt.  The rows stay cached for
-=openstack-resource-cache-ttl= seconds; =M-x openstack-read-refresh=
-refills them.
+A table with =web-1= and =web-2= opens.
+Try this short tour:
 
-=M-x openstack-open-id= displays any resource.  Its prompt offers
-the cached resources of every type at once, each candidate
-starting with its type: =server web-1 (UUID)= or =volume data-1
-(UUID)=.  A typed ID that no candidate names resolves its type
-through the cache only, so the lookup never runs the client;
-=M-x openstack-read-refresh= fills the cache of every type first.
+1. Press =n= and =p= to move between rows.
+2. Press =RET= on =web-1= to open its show buffer.
+3. Press =TAB= on a field or nested block to fold it, and =TAB= again to unfold it.
+4. Press =J= to inspect the fetched JSON, then =q= to leave the JSON buffer.
+5. Press =c= to copy the server ID.
+6. Press =p= to return to the buffer that opened the server.
 
-When the cache holds no such ID, the command signals a
-=user-error= instead of sweeping =RESOURCE list= over every type.
-That sweep costs one client call per type, each of them a fresh
-authentication.
+The mock client also contains canned volume, image, network, and project data.
 
-The xref backend makes =M-.= open the resource whose ID sits at
-point, in any buffer: a log line, a mail, an Org document or a
-rendered field.  It reads the =openstack-id= text property first
-and a UUID under point second.  Enable it in your init file:
+** Connect to an OpenStack cloud
+
+First check that the CLI works in the same environment that Emacs inherits:
+
+#+begin_src sh
+. /path/to/openrc
+openstack server list
+#+end_src
+
+Then load =openstack= and set the dashboard URL.
+Set =openstack-program= as well when the client is not on =PATH= and the package did not supply its store path:
 
 #+begin_src elisp
-  (require 'openstack-xref)
+(require 'openstack)
+(setq openstack-web-base-url "https://horizon.example.org")
+;; Only needed outside the Nix package when `openstack' is not on PATH:
+;; (setq openstack-program "/path/to/openstack")
 #+end_src
 
-The =M-?= prompt completes the cached IDs.
+Start with one of these commands:
 
-The same rule defines the =openstack-id= thing, so any package
-reads the ID at point with =(thing-at-point 'openstack-id)= and
-the bounds with =bounds-of-thing-at-point=.  Display buffers also
-answer the =uuid= thing from the property, so a table column
-truncated to the window width still yields the full ID.
+- =M-x openstack-server-list-display= opens a table of servers.
+- =M-x openstack-open-id= opens one resource from the cache; run =M-x openstack-read-refresh= first when the cache is empty.
+- =M-x openstack-server-display= prompts for a server name or ID.
+- =M-x openstack-console-log= displays the console log of a server.
 
-Each prompt names its own history: =openstack-read-id-history=
-for the ID prompts, =openstack-read-resource-history= for
-=openstack-open-id= and =openstack-read-type-history= for the type
-prompt of the Org link.  =savehist-mode= saves the minibuffer
-history of a prompt, so the answers of one session come back in
-the next one with one line:
+See [[*Supported resources][Supported resources]] for the complete command list.
+
+* Core concepts
+
+** List buffers and show buffers
+
+A *list buffer* displays one resource type as a table.
+Its rows can expand to show child resources, and =RET= opens the resource at point.
+A *show buffer* displays one resource as a tree of sections.
+Its fields, references, and nested records can be folded, followed, and refreshed.
+
+Both kinds of buffer fetch asynchronously, so the client does not block Emacs.
+
+** The resource at point
+
+A command that acts on one resource uses the same lookup rule in a show buffer, a list row, and an ordinary buffer.
+It reads the =openstack-id= text property first, the display buffer's identity second, and an OpenStack URL at point third.
+The property also carries the resource type, so =RET= on a subnet reference opens a subnet and =w= opens the subnet's dashboard page.
+The same rule serves =openstack-copy-id=, =openstack-open-web=, and =openstack-display-at-point=.
+
+** Parents and siblings
+
+A resource definition can name a parent, such as a subnet's network or a server's project.
+The parent links scoped lists, dashboard navigation, and the resource hierarchy.
+A sibling is another resource in the same collection and sort order.
+
+* Common tasks
+
+** Open a resource
+
+The resource-specific display commands prompt with both name and ID:
 
 #+begin_src elisp
-  (savehist-mode 1)
+(openstack-server-display)   ; M-x, then pick web-1
 #+end_src
 
-The setting =savehist-save-minibuffer-history= stays on and keeps
-those answers.
+The candidates come from =openstack server list= and the equivalent list commands of the other types.
+A raw UUID still works, and a failing client falls back to a plain prompt.
+The rows stay cached for =openstack-resource-cache-ttl= seconds.
+Use =M-x openstack-read-refresh= to refill them.
 
-Every command that acts on one resource reads the resource at
-point, so one command serves a detail buffer, a row of a
-collection table and a link in any buffer.  The =openstack-id=
-text property wins, then the identity of the display buffer, then
-a URL at point: an =openstack:TYPE/ID= link or a dashboard page.
-The property carries the resource type, so =RET= on the subnets
-of a network opens a subnet buffer and =w= opens the subnet page.
-This rule covers =openstack-copy-id=, =openstack-open-web= and
-=openstack-display-at-point=.
+=M-x openstack-open-id= offers the cached resources of every type at once.
+Candidates start with their type, such as =server web-1 (UUID)= or =volume data-1 (UUID)=.
+A typed ID that no candidate names resolves its type through the cache only.
+If the cache does not contain the ID, the command reports a =user-error= instead of running a list command for every type.
+Run =M-x openstack-read-refresh= first when the resource is missing.
 
-=M-?= lists the resources that a cached list row mentions in one of
-its fields, so a server leads to its image or its network.
+=M-x openstack-display= displays a resource by ID in a dedicated buffer.
+=M-x openstack-read-refresh= refreshes the cached resource lists used by completion.
 
-The =openstack:= URL scheme opens a resource from any buffer: a
-mail, a log line or =goto-address-mode=.  A URL is
-=openstack:TYPE/ID= or =openstack:ID=:
+** Use list buffers
+
+Every list mode derives from =openstack-list-mode=, which derives from =tabulated-list-mode=.
+The common keys are:
+
+| Key              | Action                                           |
+|------------------+--------------------------------------------------|
+| =RET=, =mouse-2= | Open the resource at point                       |
+| =o=              | Open it in another window                        |
+| =TAB=            | Expand or collapse child resources               |
+| =n=, =p=         | Move by row                                      |
+| =S=              | Sort by the current column; repeat to reverse    |
+| ={=, =}=         | Resize the current column                        |
+| =%=, =W=         | Filter rows by regexp, then show every row again |
+| =c=, =C-u c=     | Copy the ID, or the =openstack:TYPE/ID= link     |
+| =w=              | Open the dashboard page                          |
+| =J=              | Show the fetched JSON                            |
+| =g=              | Refresh (=gr= with the Evil integration)         |
+| =q=              | Bury the list buffer                             |
+
+The command behind =o= is =openstack-open-other-window=, and the command behind =TAB= is =openstack-list-toggle-expansion=.
+Rows are text buttons of type =openstack-object=.
+A tooltip names the resource, =C-h .= describes the button, and a left click keeps the row selection.
+
+A header click sorts the clicked column, and a second click reverses the direction.
+Columns fit the window and never shrink below their labels.
+The mode line shows the row count, the sort column, and the last fetch error.
+Sorting uses typed values, so numeric columns sort as numbers and align to the right.
+
+The =%= filter searches the displayed text of every field, ignores case, makes no client call, and survives a refresh.
+The mode line shows =[match: REGEXP]= while a filter is active.
+
+=TAB= expands the resource types that name the table's type as their parent.
+For example, a network expands into subnets and ports, and a project expands into its servers, volumes, images, networks, routers, security groups, and load balancers.
+Each child collection fetches asynchronously in its own client call.
+Child rows are indented by =openstack-list-expand-indent= and keep their own columns after the parent columns.
+A second =TAB= collapses the row, and =TAB= on a child collapses its parent.
+Sorting keeps a parent and its children together, and a refresh includes expanded children.
+The mode-line row count and the filter apply to the top-level rows only.
+
+With several selected rows, =c= copies one ID per line, =C-u c= copies one link per line, and =w= opens one dashboard page per row.
+A region of one row, or a region that names no resource row, acts on the row at point.
+
+A list buffer has no resource ID, so buffer-level ID commands do not apply there.
+A list bookmark stores its type, parent scope, prefix arguments, and sort column, so a jump reopens the same view.
+
+Columns come from the type's =-list-fields= defcustom first, followed by all remaining fields sorted by name.
+A row's identity is its resource ID, except for a container row, which uses its name.
+The container and project lists add =--long= through their =-list-arguments= defcustoms so the client returns their extra columns.
+
+=C-u M-x openstack-image-list-display= appends =--all= to =image list= and includes hidden images.
+The prefix arguments follow =openstack-image-list-arguments=, and the image list forgets the prefix on the next call without one.
+No other resource maps the prefix argument: =server list= and =volume list= offer =--all-projects= for administrators, while =network list= has no all switch.
+
+** Use show buffers
+
+The common keys are:
+
+| Key                  | Action                                       |
+|----------------------+----------------------------------------------|
+| =RET=, =mouse-2=     | Open the resource at point                   |
+| =o=                  | Open it in another window                    |
+| =TAB=                | Fold or unfold the section at point          |
+| =n=, =M-n=, =M-p=    | Move between sections                        |
+| =^=                  | Go to the parent section                     |
+| =1= to =4=           | Show that many levels of the section tree    |
+| =c=, =C-u c=         | Copy the ID, or the =openstack:TYPE/ID= link |
+| =w=                  | Open the dashboard page                      |
+| =p=                  | Pop back to the originating buffer           |
+| =J=                  | Show the fetched JSON                        |
+| =C-c C-n=, =C-c C-p= | Open the next or previous sibling            |
+| =g=                  | Refresh (=gr= with the Evil integration)     |
+| =q=                  | Quit the window                              |
+
+The title holds the field table, every field line is a section, and =properties=, =addresses=, and record blocks are groups.
+Long values wrap.
+A refresh preserves point and folds by section identity, so new data does not reopen a folded block.
+
+The command behind =p= is =openstack-pop=.
+ID field lines and references are =openstack-object= buttons too, and a single click follows one in a show buffer.
+
+A show bookmark stores the resource ID and mode, so a jump reopens the same resource.
+
+** Move to a parent
+
+=M-x openstack-go-to-parent= opens the view one level above the current buffer.
+The keys bound to =dired-jump= and =dired-up-directory= run the same command.
+It serves both sides of the hierarchy:
+
+1. A show buffer opens the collection of its own type, scoped to its parent when the definition names one.
+2. A scoped list buffer opens the parent resource.
+
+For example, a server opens the servers of its project, and that list opens the project.
+A collection without a parent, such as a container list opened on its own, sits at the top and signals a =user-error=.
+A scoped table has its own buffer name, shows the parent in the mode line, and preserves its filter across refreshes.
+The parent ID comes from the show data, so climbing makes no extra client call.
+
+** Walk between siblings
+
+=M-x openstack-next-sibling= (=C-c C-n=) and =M-x openstack-previous-sibling= (=C-c C-p=) open adjacent resources from the same collection.
+The forward and back mouse buttons =[mouse-9]= and =[mouse-8]= run the same commands.
+A numeric argument walks several rows, so =C-u 3 C-c C-n= opens the third next resource.
+
+The collection is the table that =openstack-go-to-parent= opens, scoped by the parent when one exists.
+Its current sort order determines the walk order.
+The table must remain open because it holds that order.
+A walk without it, a resource missing from it, or a walk past either end signals a =user-error=.
+The table stays open, and =p= still returns to the buffer that started the walk.
+
+** Inspect and export JSON
+
+=M-x openstack-json-view= (=J=) opens a read-only buffer with the parsed JSON of the last fetch, pretty printed.
+It uses the data that drew the display buffer and makes no new client call.
+A show buffer displays its hash table, and a list buffer displays its array of rows.
+
+A second call reuses the JSON buffer, and refreshing the source buffer redraws it in place.
+=g= in the JSON buffer redraws it from the source buffer.
+The buffer name is the display buffer name with a =JSON= suffix.
+Both display modes remap =js-json-mode= and =json-ts-mode= to =openstack-json-view=, so a JSON command does not replace the display buffer.
+
+=M-x openstack-export-json= writes the same text to a file.
+The default file name contains the resource type and ID, or the type and =list= for a collection.
+
+** Use bookmarks
+
+=M-x bookmark-set= (=C-x r m=) stores a show buffer's resource ID and mode, a list buffer's type, scope and sort order, or a console log's resource.
+Jumping to the bookmark reopens that view.
+
+* Supported resources
+
+Every row below names the show and list commands of one resource type.
+All commands are interactive.
+The show mode is =openstack-TYPE-mode= and the list mode is =openstack-TYPE-list-mode=, with the hyphenated type used where the command has more than one word.
+
+| Service        | Resource       | Show command                       | List command                            | Parent        |
+|----------------+----------------+------------------------------------+-----------------------------------------+---------------|
+| Compute        | Server         | =openstack-server-display=         | =openstack-server-list-display=         | Project       |
+| Compute        | Flavor         | =openstack-flavor-display=         | =openstack-flavor-list-display=         | None          |
+| Block Storage  | Volume         | =openstack-volume-display=         | =openstack-volume-list-display=         | Project       |
+| Image          | Image          | =openstack-image-display=          | =openstack-image-list-display=          | Project       |
+| Networking     | Network        | =openstack-network-display=        | =openstack-network-list-display=        | Project       |
+| Networking     | Subnet         | =openstack-subnet-display=         | =openstack-subnet-list-display=         | Network       |
+| Networking     | Port           | =openstack-port-display=           | =openstack-port-list-display=           | Network       |
+| Networking     | Router         | =openstack-router-display=         | =openstack-router-list-display=         | Project       |
+| Networking     | Security group | =openstack-security-group-display= | =openstack-security-group-list-display= | Project       |
+| Identity       | Project        | =openstack-project-display=        | =openstack-project-list-display=        | None          |
+| Object Storage | Container      | =openstack-container-display=      | =openstack-container-list-display=      | None          |
+| Load Balancer  | Load balancer  | =openstack-load-balancer-display=  | =openstack-load-balancer-list-display=  | Project       |
+| Load Balancer  | Listener       | =openstack-listener-display=       | =openstack-listener-list-display=       | Load balancer |
+| Load Balancer  | Pool           | =openstack-pool-display=           | =openstack-pool-list-display=           | Load balancer |
+| Load Balancer  | Member         | =openstack-member-display=         | =openstack-member-list-display=         | Pool          |
+| Load Balancer  | Health monitor | =openstack-health-monitor-display= | =openstack-health-monitor-list-display= | None          |
+
+A health monitor belongs to a pool in the data model, but its list command has no pool filter and its definition has no parent.
+Open it through the pool's =healthmonitor_id= field.
+
+** Servers
+
+=openstack-server-mode= is the reference resource mode.
+It fetches =openstack server show= through the asynchronous CLI layer and inherits the base mode's ID handling, refresh pipeline, sections, and bookmarks.
+=openstack-server-fields= controls the first fields and their order; all remaining fields follow alphabetically.
+=openstack-server-buffer-name= sets the buffer-name prefix.
+
+=M-x openstack-console-log= runs =openstack console log show= and opens =openstack-console-log-mode= in =*OpenStack Console Log* <ID>=.
+The mode derives from the base mode, so refresh, pop, and bookmarks work there.
+=goto-address-mode= turns URLs in the log into links.
+The log is plain text and keeps no face.
+It is not a resource type, so it has no list or ID-prompt entry.
+
+** Volumes and images
+
+=openstack-volume-fields= and =openstack-image-fields= control the leading fields of their show buffers.
+Each type also has its own buffer-name and list-field defcustoms.
+
+Image =size= and =virtual_size= use =file-size-human-readable=, for example =224M=, while the list column keeps the raw byte count for sorting.
+
+** Networks, subnets, ports, and routers
+
+A network prints =subnets= one ID per line, and =RET=, =mouse-2=, or a click opens the subnet.
+The =openstack-reference-fields= entry for =subnets= supplies the target type.
+A subnet prints =allocation_pools= and =host_routes= as indented records and =dns_nameservers= as a comma-separated list.
+Its =network_id= opens the network, and climbing opens the network-scoped subnet list before the network itself.
+A port prints =fixed_ips= as indented records and opens its network through =network_id=.
+Its parent list is scoped to the network.
+A router prints =interfaces_info= and =routes= as indented records and keeps the gateway hash as JSON text.
+
+Their Horizon paths are:
+
+| Resource | Dashboard path                       |
+|----------+--------------------------------------|
+| Network  | =project/networks/ID/detail=         |
+| Subnet   | =project/networks/subnets/ID/detail= |
+| Port     | =project/networks/ports/ID/detail=   |
+| Router   | =project/routers/ID=                 |
+
+** Flavors
+
+A flavor has no parent to climb to.
+=extra_specs= keeps its JSON text, and =RAM=, =Disk=, =Ephemeral=, and =VCPUs= sort numerically.
+Horizon serves flavors in the admin panel and has no page per flavor, so the dashboard link lands on =admin/flavors/ID=.
+Set =openstack-id-prefix= in a mode hook when a deployment serves another path.
+
+** Security groups
+
+The type is =security-group= and its client command is =openstack security group=.
+The =rules= field prints as indented records.
+A port reaches its security groups through the =security_group_ids= reference field.
+The Horizon path is =project/security_groups/ID=.
+
+** Load balancers
+
+Octavia uses multiword client commands, and its list columns arrive in lower case with underscores.
+The list modes keep those column keys and title-case their labels, so =vip_address= becomes =Vip Address= and =id= becomes =ID=.
+
+A load balancer belongs to a project.
+Listeners and pools both belong directly to a load balancer because =openstack loadbalancer pool list= filters by load balancer and takes no =--listener=.
+A pool owns its members, and a member list takes the pool as its positional argument.
+A project table therefore expands into load balancers, a load balancer into listeners and pools, and a pool into members.
+
+A member is shown through its parent: =openstack loadbalancer member show= takes =POOL MEMBER=.
+The mode reads the pool from the table row that opened the buffer.
+A member opened without that parent context, such as from a bare ID prompt, cannot fetch and says so.
+A health monitor list has no pool filter and lists every monitor, so the pool's =healthmonitor_id= field is the normal way down.
+
+The =vip_network_id=, =vip_subnet_id=, and =vip_port_id= fields of a load balancer and the =listeners=, =pools=, =members=, =loadbalancers=, =default_pool_id=, and =healthmonitor_id= fields of its children open the named resources.
+Horizon nests child pages below the load balancer, a path that the flat =openstack-id-prefix= cannot express, so those modes land on the load-balancer panel.
+Override =openstack-id-prefix= and =openstack-url-suffix= in a mode hook for another deployment.
+
+** Projects
+
+The Horizon path is =identity/projects/ID/detail=.
+=parent_id= stays plain text because a top-level project holds a domain ID there and a domain is not a resource type of this package.
+=options= keeps its JSON text.
+The renderer skips false boolean values, so a disabled project shows no =enabled= line.
+=openstack-project-list-arguments= adds =--long= to the project list to show the domain, description, and enabled flag.
+
+** Object storage
+
+A Swift container uses its name as its identifier because it has no UUID.
+=openstack-container-display= therefore prompts for a name, and completion reads the =Name= field of =openstack container list=.
+The list adds =--long= through =openstack-container-list-arguments= so it shows byte and object counts.
+The Horizon path is =project/containers/NAME=.
+
+The S3 API of Swift is a separate interface on the same service.
+Its access key and secret come from =ec2 credentials= of the Identity service, which this package does not display.
+
+* Configuration
+
+Use =M-x customize-group openstack= for the general settings and the per-service groups for resource-specific settings.
+
+| Setting                            | Purpose                                                       |
+|------------------------------------+---------------------------------------------------------------|
+| =openstack-program=                | Path to =python-openstackclient=                              |
+| =openstack-web-base-url=           | Base URL of the Horizon dashboard                             |
+| =openstack-id-prefix=              | Dashboard path segments before the resource ID                |
+| =openstack-url-suffix=             | Dashboard path segments after the resource ID                 |
+| =openstack-buffer-name=            | Prefix of a show-buffer name; the ID is appended              |
+| =openstack-refresh-interval=       | Seconds between automatic refreshes                           |
+| =openstack-refresh-fast-interval=  | Refresh interval while a status is transitional               |
+| =openstack-transitional-states=    | Status values that still change                               |
+| =openstack-auto-revert=            | Whether display buffers refresh themselves                    |
+| =openstack-refresh-visible-only=   | Whether hidden buffers skip automatic refreshes               |
+| =openstack-resource-cache-ttl=     | Seconds a cached answer stays fresh; =nil= keeps it forever   |
+| =openstack-status-fields=          | Fields rendered with a status face                            |
+| =openstack-status-faces=           | Status-value-to-face map                                      |
+| =openstack-date-fields=            | Fields rendered with =openstack-date=; =nil= uses the default |
+| =openstack-reference-fields=       | Fields whose values name other resource types                 |
+| =openstack-read-annotation-fields= | Fields shown as completion annotations                        |
+| =openstack-list-expand-indent=     | Indentation of child rows in an expanded list                 |
+
+Generated resources also have =openstack-TYPE-fields=, =openstack-TYPE-list-fields=, =openstack-TYPE-buffer-name=, and =openstack-TYPE-list-arguments= defcustoms.
+The exact set depends on the resource definition.
+For example, =openstack-server-fields= controls the leading fields of a server and =openstack-container-list-arguments= supplies the extra =container list= arguments.
+=openstack-resource-types= records the resource type, display mode, and display command used by prompts, Org links, and xref.
+
+* Optional integrations
+
+** xref, URLs, and completion
+
+The xref backend makes =M-.= open the resource whose ID sits at point in any buffer, such as a log line, a mail, an Org document, or a rendered field.
+It reads the =openstack-id= text property first and a UUID under point second.
+Enable it with:
 
 #+begin_src elisp
-  (require 'openstack-url)
+(require 'openstack-xref)
 #+end_src
 
-=imenu= indexes the fields of a show buffer and the rows of a list
-buffer, so =M-x imenu= or =consult-imenu= jumps to a field or to a
-resource.  The ID prompt annotates each candidate with the fields
-of =openstack-read-annotation-fields=, such as =ACTIVE= or =20=,
-and announces the =openstack-TYPE= completion category, so
-=completion-category-overrides= sorts one kind of resource as one
-kind.  =M-p= recalls the ID that the prompt answered last.
-
-* Servers
-
-=openstack-server-mode= is the first resource-specific mode
-derived from the base mode.  It fetches the server with
-=openstack server show= through the asynchronous CLI layer and
-renders the server's fields, inheriting the ID handling, the
-refresh pipeline and bookmark support:
-
-- =M-x openstack-server-display= -- display a server by ID in a
-  dedicated buffer
-- =M-x openstack-console-log= -- display the console log of a
-  server (=openstack console log show=)
-
-Customization (=M-x customize-group openstack-server=):
-
-- =openstack-server-buffer-name= -- prefix of the server display
-  buffer name; the server ID is appended
-- =openstack-server-fields= -- fields shown first, in this
-  order; all remaining fields follow, sorted by name
-
-The console log opens in its own buffer, =*OpenStack Console Log*
-<ID>=, through =openstack-console-log-mode=.  That mode derives from the
-base mode, so =gr= refetches the log, =p= pops back and a bookmark
-reopens it; =goto-address-mode= turns a URL of the log into a link.
-The client prints the log as plain text, so the buffer keeps no face
-and a copy of the log stays plain.  The console log is not a resource
-type: it has no list and no entry in the ID prompts.
-
-* Volumes and images
-
-=openstack-volume-mode= and =openstack-image-mode= work exactly
-like the server mode, for block storage volumes and disk images:
-
-- =M-x openstack-volume-display= -- display a volume by ID
-  (=openstack volume show=; dashboard prefix =volumes=)
-- =M-x openstack-image-display= -- display an image by ID
-  (=openstack image show=; dashboard prefix =images=)
-
-A =properties= hash table -- the Glance image properties or the
-Swift container properties -- prints as an indented block that
-closes the table, one =key: value= line per property, sorted by
-key, instead of one JSON dump.  The same holds for the Glance
-=locations= list: the client flattens that attribute into
-=properties=, so the block nests there and prints each location
-as an indented record with its keys on their own lines.  A field
-whose value is a list of records prints that way too: the
-=attachments= of a volume, the =security_groups= of a server.  The
-=addresses= of a server print one network per line, its addresses
-sorted and comma-separated.  A list
-of plain values prints as comma-separated text: the =tags= of an
-image read =subnet-1, subnet-2=
-instead of a JSON array.  A field that =openstack-reference-fields=
-names prints its IDs one per line instead, as the =subnets= of a
-network do, and a field that holds one ID prints one link, as
-=project_id= does.  The
-image =size= and =virtual_size= print human readable through
-=file-size-human-readable=, for example =224M=, while the list
-column keeps the raw byte count for sorting.
-
-A show buffer is a tree of sections.  The title holds the field
-table, every field line is a section of its own, a =properties=,
-=addresses= or record block is a group and every record of a list is
-a section, so =TAB= folds the section at point, =n= and =M-n= move
-between sections (=M-p= walks back, =p= still pops), =^= goes to the
-parent section and =1= to =4= show that many levels.  The buffer wraps long values, so a description
-stays readable.  A refresh keeps both the fold and the point of
-every section: the folds are stored per section identity, so new
-data never opens a folded block under the reader.  With evil, =TAB=
-folds as well, and =za=, =zo= and =zc= reach the sections through
-=evil-fold-list=.
-
-Each has its own =openstack-volume-buffer-name= /
-=openstack-image-buffer-name= and =-fields= defcustoms.
-
-* Networks
-
-=openstack-network-mode= displays a network of the Networking
-service:
-
-- =M-x openstack-network-display= -- display a network by ID
-  (=openstack network show=)
-
-A network lists the subnets it owns.  The =subnets= field prints
-one subnet ID per line, each with the =openstack-id= face and the
-=openstack-id= text property: =RET=, =mouse-2= or a click on such a
-line opens the subnet in its own buffer (see [[*Subnets]]).  The
-=openstack-reference-fields= defcustom maps a field name to the
-resource type of its values; it holds the =subnets= entry.
-
-Horizon shows a network below the project's network panel, so
-this mode uses the URL suffix: the dashboard URL is
-=project/networks/ID/detail=.  The =openstack-url-suffix=
-defcustom carries the trailing segment; =openstack-id-prefix=
-carries the leading ones.
-
-* Subnets
-
-=openstack-subnet-mode= displays a subnet of the Networking
-service.  A subnet belongs to a network, so the mode names that
-network as its parent and the subnet list takes =--network=:
-
-- =M-x openstack-subnet-display= -- display a subnet by ID
-  (=openstack subnet show=)
-- =M-x openstack-subnet-list-display= -- list the subnets
-  (=openstack subnet list=)
-
-=RET=, =mouse-2= or a click on a subnet ID of a network buffer
-opens the subnet now, and the =network_id= field of a subnet
-opens its network.  The =allocation_pools= and =host_routes=
-fields print as indented blocks, and =dns_nameservers= as a
-comma-separated list.  =openstack-go-to-parent= opens the subnet
-list scoped to the network, and a second climb opens the
-network.  Horizon serves the subnet detail view below the
-network panel: =project/networks/subnets/ID/detail=.
-
-* Ports
-
-=openstack-port-mode= displays a port of the Networking service.
-A port belongs to a network and connects a device, so the mode
-names the network as its parent:
-
-- =M-x openstack-port-display= -- display a port by ID
-  (=openstack port show=)
-- =M-x openstack-port-list-display= -- list the ports
-  (=openstack port list=)
-
-The =fixed_ips= field prints as an indented block of records, one
-per IP address and subnet, and the =network_id= field opens the
-network.  =openstack-go-to-parent= opens the port list scoped to
-the network.  Horizon serves the port detail view below the
-network panel: =project/networks/ports/ID/detail=.
-
-* Routers
-
-=openstack-router-mode= displays a router of the Networking
-service.  A router belongs to a project, so the mode names the
-project as its parent:
-
-- =M-x openstack-router-display= -- display a router by ID
-  (=openstack router show=)
-- =M-x openstack-router-list-display= -- list the routers
-  (=openstack router list=)
-
-The =interfaces_info= and =routes= fields print as indented
-blocks, one record per interface and per extra route, and the
-gateway hash keeps its JSON text.  Horizon serves the router
-detail view at =project/routers/ID=.
-
-* Flavors
-
-=openstack-flavor-mode= displays a flavor of the Compute service:
-
-- =M-x openstack-flavor-display= -- display a flavor by ID
-  (=openstack flavor show=)
-- =M-x openstack-flavor-list-display= -- list the flavors
-  (=openstack flavor list=)
-
-A flavor belongs to no project, so the mode has no parent to
-climb to.  The =extra_specs= hash keeps its JSON text, and the
-numeric columns =RAM=, =Disk=, =Ephemeral= and =VCPUs= sort as
-numbers.  Horizon serves flavors in the admin panel only, and that
-panel has no page per flavor, so the dashboard link lands on
-=admin/flavors/ID=; set =openstack-id-prefix= if your deployment
-serves one.
-
-* Security groups
-
-=openstack-security-group-mode= displays a security group of the
-Networking service.  Its client command names two words, so the
-type string takes a hyphen and the definition names the command
-in =:cli=:
-
-- =M-x openstack-security-group-display= -- display a security
-  group by ID (=openstack security group show=)
-- =M-x openstack-security-group-list-display= -- list the security
-  groups (=openstack security group list=)
-
-A security group belongs to a project, so the mode names the
-project as its parent.  The =rules= field prints as an indented
-block, one record per rule.  A port reaches its security groups
-through the =security_group_ids= entry of
-=openstack-reference-fields=, which prints one ID per line.
-Horizon serves the detail view at =project/security_groups/ID=.
-
-* Load balancers
-
-Five modes display the resources of the Octavia service.  The
-client names the resource commands in several words, so every
-definition sets =:cli=:
-
-- =openstack-load-balancer-mode= -- display a load balancer by ID
-  (=openstack loadbalancer show=)
-- =openstack-listener-mode= -- display a listener by ID
-  (=openstack loadbalancer listener show=)
-- =openstack-pool-mode= -- display a pool by ID
-  (=openstack loadbalancer pool show=)
-- =openstack-member-mode= -- display a member of a pool by ID
-  (=openstack loadbalancer member show POOL MEMBER=)
-- =openstack-health-monitor-mode= -- display a health monitor by ID
-  (=openstack loadbalancer healthmonitor show=)
-
-Each type has its list mode and its display command, for example
-=M-x openstack-load-balancer-list-display= for the load balancer
-table.  The Octavia client prints its list columns in lower case
-with underscores, unlike every other client of this package.  The
-list modes keep those names as the column keys and title-case them
-for the header, so =vip_address= reads =Vip Address= and =id=
-reads =ID=.
-
-A load balancer belongs to a project, and a listener and a pool
-belong to a load balancer, so the project table expands into load
-balancers, the load balancer table into its listeners and its
-pools, and a pool into its members.  Both of them hang directly
-below the load balancer, because =openstack loadbalancer pool
-list= filters by load balancer only and takes no =--listener=.
-A member list takes the pool as its only positional argument,
-which the parent spec of the definition names.
-
-The client shows a member through its parent: =openstack
-loadbalancer member show= takes the pool first.  The definition
-names both in =:show-arguments=, so the mode reads the pool from
-the table row that opened the buffer.  A member buffer that no
-table opened, such as a jump from a bare ID prompt, cannot fetch
-and says so.  A health monitor belongs to a pool too, but
-=openstack loadbalancer healthmonitor list= takes no filter at
-all, so that table lists every monitor and the pool buffer is the
-way down: its =healthmonitor_id= field opens the monitor.
-
-The =vip_network_id=, =vip_subnet_id= and =vip_port_id= fields of
-a load balancer, the =listeners=, =pools=, =members=,
-=loadbalancers=, =default_pool_id= and =healthmonitor_id= fields
-of its children open the resource they name.  Horizon nests the
-child pages below the load balancer, which the flat
-=openstack-id-prefix= cannot name, so those modes land on the load
-balancer panel.  Override =openstack-id-prefix= and
-=openstack-url-suffix= in a mode hook for a deployment that
-serves another path.
-
-* Projects
-
-=openstack-project-mode= displays a project of the Identity
-service:
-
-- =M-x openstack-project-display= -- display a project by ID
-  (=openstack project show=)
-
-Horizon serves the project detail view below its own panel, so
-this mode sets the full URL: =identity/projects/ID/detail=.  The
-=parent_id= field stays plain text, because a top-level project
-holds its domain ID there and a domain is not a resource type of
-this package.  The =options= hash table prints as its JSON text;
-a disabled project shows no =enabled= line, because the renderer
-skips a false value, as it does for every boolean field.
-
-* Object storage
-
-=openstack-container-mode= displays a container of the Object
-Storage service (Swift).  A container holds objects, and its
-name is its identifier:
-
-- =M-x openstack-container-display= -- display a container by
-  name (=openstack container show=)
-
-The mode passes the container name to the base mode as the
-resource ID, because a Swift container has no UUID.  The ID
-completion reads =openstack container list=, whose rows carry a
-=Name= field and no =ID= field.  Horizon shows a container at
-=project/containers/NAME=, so the mode sets
-=openstack-id-prefix= and leaves =openstack-url-suffix= empty.
-
-The S3 API of Swift is a second interface on the same service.
-Its access key and secret come from =ec2 credentials= of the
-Identity service; this package does not display them.
-
-* Collection lists
-
-Collection modes display a list of resources instead of a
-single resource; the server list mode is the reference:
-
-- =M-x openstack-server-list-display= -- list all servers as a
-  table (=openstack server list=)
-- =M-x openstack-volume-list-display= -- list all volumes
-  (=openstack volume list=)
-- =M-x openstack-image-list-display= -- list all images
-  (=openstack image list=)
-- =M-x openstack-network-list-display= -- list all networks
-  (=openstack network list=)
-- =M-x openstack-project-list-display= -- list all projects
-  (=openstack project list=)
-- =M-x openstack-container-list-display= -- list all containers
-  (=openstack container list=)
-- =M-x openstack-subnet-list-display= -- list all subnets
-  (=openstack subnet list=)
-- =M-x openstack-port-list-display= -- list all ports
-  (=openstack port list=)
-- =M-x openstack-router-list-display= -- list all routers
-  (=openstack router list=)
-- =M-x openstack-flavor-list-display= -- list all flavors
-  (=openstack flavor list=)
-- =M-x openstack-security-group-list-display= -- list all security
-  groups (=openstack security group list=)
-- =M-x openstack-load-balancer-list-display= -- list all load
-  balancers (=openstack loadbalancer list=)
-- =M-x openstack-listener-list-display= -- list all listeners
-  (=openstack loadbalancer listener list=)
-- =M-x openstack-pool-list-display= -- list all pools
-  (=openstack loadbalancer pool list=)
-- =M-x openstack-member-list-display= -- list all members
-  (=openstack loadbalancer member list POOL=)
-- =M-x openstack-health-monitor-list-display= -- list all health
-  monitors (=openstack loadbalancer healthmonitor list=)
-
-Every list mode derives from =openstack-list-mode=, which derives
-from =tabulated-list-mode=.  The table therefore has a clickable
-column header, per-column sorting (=S= or a header click, a second
-sort flips the direction), per-column resizing (={= and =}=) and
-column widths that fit the window; a resize re-lays out visible
-lists without a new CLI call.  A column takes the width of its widest
-value, and it never shrinks below its own label, so a narrow window
-keeps every header readable.  The mode line shows the row count,
-the sort column and the last fetch error, because the header line
-carries the column labels.
-
-RET or =mouse-2= anywhere on a row opens the resource's show
-buffer: list modes bind =openstack-show-command= to their
-resource's display command (e.g. =openstack-server-display=).  =o=
-(=openstack-open-other-window=) does the same in a window other
-than the selected one, so a table stays visible beside the detail
-buffer.  A
-row, an ID field line and a reference are text buttons of the type
-=openstack-object=, so a tooltip names the resource, =C-h .= describes
-the button and a single click follows a link in a show buffer.  In
-a list buffer the left click keeps the row selection.  =c=
-copies the ID of the row, =C-u c= copies its =openstack:TYPE/ID=
-link, and =w= opens its dashboard page.  Select several rows and
-=c= copies one ID per line, =C-u c= one link per line, and =w=
-opens one dashboard page per row.  A region of one row, and a
-region that names no resource row, act like the row at point.  =n= and
-=p= move by row, and =q= buries the buffer: =openstack-pop= (=p=)
-stays a show-mode command.  =%= narrows the table to the rows whose
-text matches a regexp, and =W= shows every row again (the mode line
-says =[match: REGEXP]= while a filter is on).  The filter reads the
-displayed text of every field, ignores case, makes no client call and
-survives =gr=.  The ID field line in show buffers works
-the same way, and so does a subnet ID in a network buffer, which
-opens through the display command of the type that
-=openstack-reference-fields= names.
-
-TAB expands the row at point into the rows of the resource types
-that name the type of the table as their parent
-(=openstack-list-toggle-expansion=).  The subnets and the ports of
-a network open below the network row, the servers, volumes,
-images, networks, routers and security groups of a project open
-below the project row, and the load balancers of a project, then
-their listeners, pools and members, open below their own parent.
-The child rows are indented by
-=openstack-list-expand-indent= and take the columns of their own
-type after the columns of the table, so a subnet row shows its CIDR
-beside the network columns.  Each relation fetches in its own
-asynchronous client call, so a slow answer never blocks the table.
-A second TAB collapses the row, and TAB on a child row collapses
-the row that shows it.  A sort keeps a row and its children
-together, and =gr= reads the cloud again, children included.  The
-row count of the mode line counts the rows of the table itself, and
-the narrow filter matches those rows only.
-
-The list buffer has no resource ID: the buffer-level ID commands
-do not apply there.  A show buffer bookmarks its ID and its mode,
-so =M-x bookmark-set= (=C-x r m=) in a server buffer reopens a server
-buffer.  A table bookmarks what it lists: the type, the scope of a
-parent, the prefix arguments and the sort column, so a jump reopens
-=server list --project P= sorted the way it was saved.  Columns come
-from the mode's =-fields=
-defcustom (=openstack-server-list-fields=,
-=openstack-volume-list-fields=, =openstack-image-list-fields=,
-=openstack-network-list-fields=, =openstack-project-list-fields=,
-=openstack-container-list-fields=)
-first; all remaining fields
-follow, sorted by name.  Sorting compares typed values, so a
-numeric column such as =Size= sorts as numbers and shows
-right-aligned.  A row identity is the resource ID; a container
-row takes its name instead, because a Swift container has no
-UUID.  =openstack-container-list-arguments= holds extra client
-arguments for =container list= (=--long= by default, for the byte
-and object counts).  =openstack-project-list-arguments= asks for
-=--long= too, so the table shows the domain, the description and
-the enabled flag, which the client omits by default.  The table
-logic lives in the base mode
-(=openstack-list-fetch=, =openstack-list-columns=,
-=openstack-list-render=); list modes are thin wrappers over it,
-like the show modes over =openstack-show-fetch=.
-
-=C-u M-x openstack-image-list-display= lists hidden images too,
-because the prefix argument appends =--all= to =image list= (after
-=openstack-image-list-arguments=).  The image list forgets it on
-the next call without a prefix.  No other resource maps the prefix
-argument: =server list= and =volume list= offer =--all-projects=
-(admin only), =network list= has no all switch.
-
-* Going up one level
-
-=M-x openstack-go-to-parent= opens the view one level above the
-current buffer.  The command climbs twice, so it serves both sides
-of one ladder:
-
-1. A resource buffer opens the collection of its own type.  When
-the resource belongs to a parent, the collection holds only the
-rows of that parent, for example the servers of one project.
-2. A collection buffer with a parent opens that parent resource.
-
-The ladder of a server runs server, servers of its project,
-project.  In show and list buffers, the keys =dired-jump= and
-=dired-up-directory= run the command, so the keys that walk up a
-directory tree walk up the resource hierarchy here.  The evil layer
-remaps both keys too.
-
-The parent comes from the =:parent= property of the resource
-definition, so a mode needs no code of its own.  A server, volume,
-image and network name their project.  A collection buffer without
-a parent (a container, or a list opened on its own) sits at the top
-level and signals =user-error=.  A scoped table has its own buffer
-name, shows the parent in the mode line, and =gr= keeps the filter.
-The parent ID comes from the show data of the buffer, so a climb
-makes no extra CLI call.
-
-* Walking sideways
-
-=M-x openstack-next-sibling= (=C-c C-n=) and
-=M-x openstack-previous-sibling= (=C-c C-p=) open the next or the
-previous resource of the same collection, so the rows of a server
-table open one after another without a trip back through the table.
-The forward and back mouse buttons =[mouse-9]= and =[mouse-8]= run
-the same two commands.
-
-The collection of a resource is the table that
-=openstack-go-to-parent= opens: the table of its own type, filtered
-by the parent when the definition names one.  A server buffer
-therefore walks the servers of its own project, and a container
-buffer walks every container.  The sort column of that table decides
-the order, so a table sorted by name walks in name order.
-
-The open table holds the order, so a walk fetches nothing.  The
-table must be open: a walk without it signals a user error and names
-the missing view, and =C-x C-j= opens it.  A numeric argument walks
-several rows at once, so =C-u 3 C-c C-n= opens the third next
-resource.  A walk that leaves the collection, and a resource that
-the table does not hold, signal a user error too.  A table has no
-siblings, so the two commands apply to resource buffers only.
-
-The walk leaves the table open and keeps the origin of the buffer
-that started it, so =p= (=openstack-pop=) returns to the table
-instead of the neighbour.
-
-* JSON view
-
-=M-x openstack-json-view= (=J= in show and list buffers) opens a
-read-only buffer with the parsed JSON of the last fetch, pretty
-printed.  The data comes from the same fetch that drew the
-display buffer, so the command makes no new CLI call.  A resource
-buffer shows its hash table, a list buffer its array of rows.
-
-The command shares the buffer: a second call switches to the
-buffer it made before, and a refresh of the display buffer
-redraws it in place.  =gr= in the JSON buffer redraws it from the
-source buffer.  The buffer name is the display buffer name with a
-=JSON= suffix, for example =*OpenStack Server* <id> JSON=.
-
-=M-x openstack-export-json= writes the same text to a file, so a
-fetch can go into a bug report or a review.  The default name holds
-the resource type and the ID, or the type and =list= for a
-collection buffer.  Both display modes remap =js-json-mode= and
-=json-ts-mode= to =openstack-json-view=, so a menu or a key that runs
-a JSON major mode shows the view instead of replacing the display
-buffer.
-
-* Resource types
-
-The file =openstack-resources.el= holds every resource type, one form
-each:
+The =M-?= prompt completes cached IDs.
+The same rule defines the =openstack-id= thing, so other packages can call =(thing-at-point 'openstack-id)= and =bounds-of-thing-at-point=.
+Show buffers also answer the =uuid= thing from the property, so a column truncated to the window width still yields the full ID.
+
+The =openstack:= URL scheme opens a resource from mail, logs, =goto-address-mode=, and other buffers.
+A URL is =openstack:TYPE/ID= or =openstack:ID=.
+Enable it with:
 
 #+begin_src elisp
-  (openstack-define-resource "volume"
-    :noun "volumes"
-    :id-prefix "volumes"
-    :fields '("name" "status" "size")
-    :list-fields '("ID" "Name" "Status"))
+(require 'openstack-url)
 #+end_src
 
-The macro in =openstack-mode.el= writes both modes
-(=openstack-volume-mode= and =openstack-volume-list-mode=), their
-display commands, fetchers and renderers, and the defcustoms of their
-buffer names, field orders and list arguments.  The resource name
-appears once, so the ID prompt, the two fetchers, the buffer names,
-the dashboard URL and the type registry cannot disagree.
+=imenu= indexes fields in a show buffer and rows in a list buffer, so =M-x imenu= or =consult-imenu= jumps directly to one.
+The ID prompt annotates candidates with =openstack-read-annotation-fields= and announces the =openstack-TYPE= completion category, so =completion-category-overrides= can treat each resource kind separately.
+=M-p= recalls the last ID answered at the prompt.
 
-The optional keys of the form:
+Each prompt has its own history variable: =openstack-read-id-history= for ID prompts, =openstack-read-resource-history= for =openstack-open-id=, and =openstack-read-type-history= for the Org type prompt.
+=savehist-mode= preserves them across sessions, and the default =savehist-save-minibuffer-history= keeps those answers:
 
-- =:cli= -- client resource command, when it differs from the type;
-  a command of two words, such as =security group=, runs as two
-  arguments
-- =:title= -- title line of the show buffer and name of its mode
-  (default: the capitalized type)
-- =:url-suffix= -- trailing dashboard URL segments (e.g. =/detail=)
-- =:list-arguments= -- extra client arguments of =RESOURCE list=
-  (e.g. =("--long")=)
-- =:list-prefix-arguments= -- extra client arguments of
-  =RESOURCE list= when the display command gets a prefix argument
-  (the image list uses =("--all")=)
-- =:show-arguments= -- template of the arguments after the =show=
-  action; =:id= marks the resource ID and =:parent= the parent ID,
-  so a client command that takes both, as =loadbalancer member
-  show POOL MEMBER= does, keeps its order (default =(:id)=)
-- =:parent= -- parent spec plist; =:type= names the resource type
-  that owns the resource, =:field= the show field or fields that
-  hold its ID, =:arguments= the client arguments that filter the
-  list by the parent, with =:id= standing for the parent ID, for
-  example =(:type "project" :field "project_id" :arguments
-  ("--project" :id))=; =openstack-go-to-parent= reads it
+#+begin_src elisp
+(savehist-mode 1)
+#+end_src
 
-The macro records the definition in =openstack-resource-definitions=
-and adds the type to =openstack-resource-types=, so the ID prompts,
-the Org links and the xref backend learn about it.  The order of the
-forms is the order of that table.  =openstack-mode.el= ends with an
-autoloaded =require= of the file, so an installed package fills the
-registry at startup.
+** Org links
 
-* Org links
-
-The package ships the =openstack:= Org link type.  A link names
-the resource type and the resource ID:
+The =openstack:= Org link type names a resource type and ID:
 
 #+begin_src org
-  [[openstack:server/b40b9091-4b4a-4a89-a1d1-2f0d6d1b8f01][web-1]]
-  [[openstack:network/6f1e2d3c-0000-4000-8000-0000000000cc]]
+[[openstack:server/b40b9091-4b4a-4a89-a1d1-2f0d6d1b8f01][web-1]]
+[[openstack:network/6f1e2d3c-0000-4000-8000-0000000000cc]]
 #+end_src
 
-Following a link opens the resource in its display buffer, like
-RET on a list row.  =C-c l= in a display buffer stores a link
-back to that resource; the link carries the resource name.  An
+Following a link opens the resource's show buffer.
+=C-c l= in a display buffer stores a link back to that resource, using the resource name as the description.
 Org export renders the link as its Horizon URL.
-
-Enable the link type in your init file:
-
-#+begin_src elisp
-  (with-eval-after-load 'org
-    (require 'ol-openstack))
-#+end_src
-
-Customization (=M-x customize-group openstack=):
-
-=openstack-resource-types= holds the resource type, display mode
-and display command of each resource mode.  The resource modes fill
-it when they load, so one entry there serves the ID prompts, the
-Org links and the xref backend without a second list to update.
-
-The export takes the dashboard URL from the mode's own
-=openstack-id-prefix= and =openstack-url-suffix=, so the link
-code never repeats those settings.
-
-The =M-?= prompt completes the cached IDs.
-
-* Evil bindings
-
-The evil integration is optional and lives in =openstack-evil.el=.
-The file requires evil 1.14 or later, but the package does not:
-users without evil install nothing.  =package.el= compiles every
-file during install, so an install without evil prints one
-=Cannot open load file: evil= line.  The install still succeeds.
-Install evil first to avoid the message.
+Enable the link type with:
 
 #+begin_src elisp
-  (require 'openstack-evil)
-  (openstack-evil-mode 1)
+(with-eval-after-load 'org
+  (require 'ol-openstack))
 #+end_src
 
-The global mode binds keys in the normal and visual states of
-OpenStack buffers and leaves the evil motions alone: =j=, =k=,
-=gg=, =G=, =C-d=, =C-u=, =/=, =n= and =N= keep their meaning.
-Evil state maps take precedence over a major mode map, so a mode
-key such as RET or =q= needs a state binding to reach the buffer.
+The export takes the dashboard path from the mode's =openstack-id-prefix= and =openstack-url-suffix=, so the link code has no second copy of those settings.
+The =M-?= prompt completes cached IDs.
 
-Show buffers keep the command keys of the mode: RET or
-=<mouse-2>= opens the resource at point, =o= opens it in another
-window, =q= quits the window, =gr= refreshes, =p= pops back to the
-origin buffer, =c= copies the resource ID and =w= opens the
-dashboard page.  The evil
-operators on those keys do nothing in a read-only buffer, so the
-commands win.  The layer also remaps =dired-jump= and
-=dired-up-directory= to =openstack-go-to-parent=, as the major
-mode maps do.  Evil binds neither =C-c= nor a side button in its
-states, so =C-c C-n=, =C-c C-p=, =[mouse-9]= and =[mouse-8]= reach
-=openstack-next-sibling= and =openstack-previous-sibling= without a
-state binding.
+** Evil bindings
 
-List buffers treat a row as the unit: RET or =<mouse-2>= opens the
-row, =o= opens it in another window, =TAB= expands the row into the
-resources it owns, =c= or =Y= copies its ID, =w=
-opens its dashboard page, =q=
-quits the window, =gr= refreshes and =S= sorts the current
-column.  The evil motions stay untouched, so =j= and =k= move by
-row and =n= and =N= repeat a search.  Select rows with =V= and
-press =y= to copy the IDs of every selected row, one per line.
-The command leaves visual state.
-
-* Status, changes and notifications
-
-Status values take a face: =ACTIVE=, =available= and =in-use=
-green, =BUILD= and =REBOOT= yellow, =ERROR= red, =SHUTOFF= and
-=DOWN= dimmed.  The map lives in =openstack-status-faces= and
-the field names in =openstack-status-fields=.
-
-Every face of the package inherits a standard one, so a theme
-styles the buffers without extra setup: field names use
-=openstack-field-name=, fetch errors =openstack-error=, a value
-that changed =openstack-field-changed=, a date field named
-in =openstack-date-fields= uses =openstack-date=, which inherits
-=org-date=, and the resource ID uses =openstack-id=, which
-inherits =marginalia-number=.  The ID face covers the =ID= line
-of a detail buffer, its =id= field and the =ID= column of a
-list.  Set one of them to restyle OpenStack buffers
-without touching code buffers.
-
-A field whose value differs from the previous refresh shows
-=openstack-field-changed=.  The data comparison already skips
-unchanged refreshes, so the mark only appears on a real change.
-
-A status transition calls =openstack-state-change-functions=
-with =:buffer=, =:id=, =:field=, =:old= and =:new=.  The hook
-stays empty by default; add the shipped listener for messages
-and desktop notifications:
+The Evil integration requires Evil 1.14 or newer, but the package itself does not.
+=package.el= compiles every file during installation, so installing without Evil prints one =Cannot open load file: evil= line and still succeeds.
+Install Evil first to avoid the message.
 
 #+begin_src elisp
-  (add-hook 'openstack-state-change-functions
-            #'openstack-notify-state-change)
+(require 'openstack-evil)
+(openstack-evil-mode 1)
 #+end_src
 
-A buffer with a transitional status polls every
-=openstack-refresh-fast-interval= seconds instead of
-=openstack-refresh-interval= seconds.  A server in =BUILD=
-refreshes often; an =ACTIVE= server stays cheap.
+The global mode binds normal- and visual-state keys in OpenStack buffers and leaves Evil motions such as =j=, =k=, =gg=, =G=, =C-d=, =C-u=, =/=, =n=, and =N= alone.
 
-* OpenStack CLI
+| Key              | Show buffer                | List buffer                   |
+|------------------+----------------------------+-------------------------------|
+| =RET=, =mouse-2= | Open the resource at point | Open the row                  |
+| =o=              | Open in another window     | Open in another window        |
+| =TAB=            | Fold the section           | Expand or collapse child rows |
+| =q=              | Quit the window            | Quit the window               |
+| =gr=             | Refresh                    | Refresh                       |
+| =p=              | Pop to the origin buffer   | Evil's usual paste            |
+| =c=              | Copy the resource ID       | Copy the row ID               |
+| =w=              | Open the dashboard page    | Open the dashboard page       |
+| =Y=              | Evil's usual meaning       | Copy the row ID               |
+| =S=              | Evil's usual meaning       | Sort the current column       |
 
-The package interfaces with OpenStack through the
-=python-openstackclient= command line program (nixpkgs package
-=openstackclient-full=).  The Nix build substitutes the default
-value of =openstack-program= with the store path of that program,
-so users do not need to customize it.  The client needs standard
-OpenStack authentication (e.g. an =openrc= file or environment
-variables).
+The layer remaps =dired-jump= and =dired-up-directory= to =openstack-go-to-parent=.
+Evil binds neither =C-c= nor the side buttons, so =C-c C-n=, =C-c C-p=, =[mouse-9]=, and =[mouse-8]= still reach sibling navigation.
+With Evil, =za=, =zo=, and =zc= also reach show-buffer folds through =evil-fold-list=.
+In a list buffer, select rows with =V= and press =y= to copy their IDs, one per line; the command leaves visual state.
 
-All CLI access goes through the =openstack-cli= library, which
-mirrors the =jsonrpc= library's design: a synchronous
-=openstack-cli-request= and an asynchronous
-=openstack-cli-async-request=.
+** Notifications and status changes
+
+Status values take faces: =ACTIVE=, =available=, and =in-use= are green, =BUILD= and =REBOOT= yellow, =ERROR= red, and =SHUTOFF= and =DOWN= dimmed.
+=openstack-status-faces= maps values to faces and =openstack-status-fields= names the fields that use them.
+The default status fields are =status=, =vm_state=, =host_status=, and =health_status=.
+
+A status transition calls =openstack-state-change-functions= with =:buffer=, =:id=, =:field=, =:old=, and =:new=.
+The hook is empty by default.
+Add the shipped listener for messages and desktop notifications:
 
 #+begin_src elisp
-  ;; Synchronous: returns parsed JSON (hash table or list)
-  (openstack-cli-request '("server" "show" "some-id"))
-
-  ;; Asynchronous: callbacks when the process finishes
-  (openstack-cli-async-request
-   '("server" "list")
-   :success-fn (lambda (result) ...)
-   :error-fn (lambda (err) ...))
+(add-hook 'openstack-state-change-functions
+          #'openstack-notify-state-change)
 #+end_src
 
-The =--format json= option is appended automatically.  Commands
-that produce no output (e.g. =delete=) parse to nil; non-zero
-exit or unparseable output signals =openstack-cli-error= (sync)
-or calls =error-fn= (async).
+A buffer with a transitional status polls every =openstack-refresh-fast-interval= seconds, bounded by =openstack-refresh-interval=.
+A server in =BUILD= therefore refreshes often, while an =ACTIVE= server stays cheap.
+
+* Advanced topics
+
+** Rendering and faces
+
+Every face inherits a standard face, so a theme needs no OpenStack-specific setup.
+Field names use =openstack-field-name=, fetch errors =openstack-error=, changed values =openstack-field-changed=, dates =openstack-date= (inheriting =org-date=), and resource IDs =openstack-id= (inheriting =marginalia-number=).
+The ID face covers the ID line of a show buffer, its =id= field, and the ID column of a list.
+The default date fields are =created_at=, =updated_at=, =launched_at=, =terminated_at=, =deleted_at=, and =timestamp=.
+Setting =openstack-date-fields= to nil renders dates with the default face.
+
+A =properties= hash table prints as an indented =key: value= block sorted by key instead of one JSON dump.
+This covers Glance image properties, Swift container properties, and the Glance =locations= list.
+A list of records prints one indented record per item, as for volume =attachments= and server =security_groups=.
+Server =addresses= print one network per line with sorted, comma-separated addresses.
+A list of plain values prints as comma-separated text, so image =tags= read =subnet-1, subnet-2= instead of a JSON array.
+A field named by =openstack-reference-fields= prints its IDs one per line, and a single-ID field prints one link.
+
+A field whose value differs from the previous refresh shows =openstack-field-changed=.
+Unchanged refreshes are skipped, so the mark appears only on a real change.
+
+** Caching and completion
+
+The cache lives in the data layer, so prompts, list buffers, and library consumers share one answer.
+Interactive refreshes bypass it deliberately: a refresh must show the cloud as it is now.
+=openstack-resource-cache-ttl= controls how long a cached answer stays fresh, and the invalidation functions in [[*Library][Library]] drop one answer or all of them.
+
+=openstack-open-id= resolves a typed ID through the cache only.
+It does not sweep every =RESOURCE list= command, because each sweep costs one client call and one fresh authentication per type.
+
+** OpenStack CLI
+
+The package interfaces with OpenStack through =python-openstackclient= (the nixpkgs package =openstackclient-full=).
+The Nix build substitutes =openstack-program= with the store path of that program.
+The client needs standard OpenStack authentication, for example an OpenRC file or environment variables.
+
+All CLI access goes through =openstack-cli=, which mirrors the =jsonrpc= design:
+
+#+begin_src elisp
+;; Synchronous: returns parsed JSON (hash table or list)
+(openstack-cli-request '("server" "show" "some-id"))
+
+;; Asynchronous: callbacks when the process finishes
+(openstack-cli-async-request
+ '("server" "list")
+ :success-fn (lambda (result) ...)
+ :error-fn (lambda (err) ...))
+#+end_src
+
+The =--format json= option is appended automatically.
+Commands that produce no output, such as =delete=, parse to nil.
+A non-zero exit or unparseable output signals =openstack-cli-error= for a synchronous request and calls =error-fn= for an asynchronous one.
 
 * Library
 
-Another package loads =openstack-data= alone and reads resources
-without a buffer, a mode or a cloud.  The type string selects the
-definition, so the client command, the list arguments and the
-dashboard path come from one place:
+Another package can load =openstack-data= alone and read resources without a buffer, a mode, or a cloud.
+The type string selects the definition, so the client command, list arguments, and dashboard path come from one place.
+
+** Read resources
 
 #+begin_src elisp
-  (require 'openstack-data)
+(require 'openstack-data)
 
-  ;; Synchronous: the parsed JSON of `server show'
-  (openstack-resource-show "server" "some-id")
+;; Synchronous: the parsed JSON of `server show'
+(openstack-resource-show "server" "some-id")
 
-  ;; Asynchronous: returns the client process
-  (openstack-resource-list-async
-   "project"
-   (lambda (rows) ...)
-   (lambda (err) ...))
+;; Asynchronous: returns the client process
+(openstack-resource-list-async
+ "project"
+ (lambda (rows) ...)
+ (lambda (err) ...))
 
-  ;; Cancel an asynchronous call: neither callback runs
-  (openstack-resource-cancel process)
+;; Cancel an asynchronous call: neither callback runs
+(openstack-resource-cancel process)
 #+end_src
 
-The generated defcustom stays the runtime source of the list
-arguments: set =openstack-container-list-arguments= and every
-caller sees the new value.  =openstack-resource-list= takes one
-optional argument, the extra client arguments that follow the
-configured ones.  The same rule holds for the show field order
-(=openstack-resource-fields=).
+The generated defcustom remains the runtime source of list arguments: set =openstack-container-list-arguments= and every caller sees the new value.
+=openstack-resource-list= takes one optional argument, the extra client arguments that follow the configured ones.
+The same rule holds for show field order through =openstack-resource-fields=.
 
-The cache lives in the data layer, so a prompt, a list buffer and
-another package share one answer.  The cached entry points follow
-=openstack-resource-cache-ttl=, and an invalidation call drops one
-answer or every answer:
+** Use the cache
+
+The cached entry points follow =openstack-resource-cache-ttl=:
 
 #+begin_src elisp
-  ;; Cached, synchronous: no client call while the entry stays fresh
-  (openstack-resource-list-cached "server")
-  (openstack-resource-show-cached "server" id)
+;; Cached, synchronous: no client call while the entry stays fresh
+(openstack-resource-list-cached "server")
+(openstack-resource-show-cached "server" id)
 
-  ;; The rows only, stale or not: never calls the client
-  (openstack-resource-cached-rows "server")
+;; The rows only, stale or not: never calls the client
+(openstack-resource-cached-rows "server")
 
-  ;; One list, one show answer, or the whole cache
-  (openstack-resource-invalidate "server")
-  (openstack-resource-invalidate "server" id)
-  (openstack-resource-invalidate)
+;; One list, one show answer, or the whole cache
+(openstack-resource-invalidate "server")
+(openstack-resource-invalidate "server" id)
+(openstack-resource-invalidate)
 #+end_src
 
-The interactive modes bypass the cache on purpose: a refresh must
-show the cloud as it is now.  A cache change runs
-=openstack-resource-change-functions= with one plist (=:type=,
-=:id=, =:kind=, =:event=, =:old=, =:new=); an answer equal to the
-cached one signals nothing.
+A cache change runs =openstack-resource-change-functions= with one plist containing =:type=, =:id=, =:kind=, =:event=, =:old=, and =:new=.
+An answer equal to the cached one signals nothing.
 
-The display layer turns data into text without a buffer, with the
-field order, the value formatters and the faces of the definition:
+** Render data
+
+The display layer turns data into text without a buffer, using the field order, value formatters, and faces of the definition:
 
 #+begin_src elisp
-  (openstack-resource-render "server" data)
-  (openstack-resource-render "server" data id)
-  (openstack-resource-render-list "server" rows)
+(openstack-resource-render "server" data)
+(openstack-resource-render "server" data id)
+(openstack-resource-render-list "server" rows)
 #+end_src
 
-The table string carries the columns of the list mode, the numeric
-right alignment and the empty placeholder.  It has no faces.
+The table string carries the list-mode columns, numeric right alignment, and empty placeholder.
+It has no faces.
 
-The same split covers buffers: =openstack-buffer= builds the display
-buffer and starts the refresh without selecting a window, and
-=openstack-display= pops that buffer:
+The same split covers buffers:
 
 #+begin_src elisp
-  (openstack-buffer id 'openstack-server-mode)   ; returns the buffer
-  (openstack-display id 'openstack-server-mode)  ; pops it
+(openstack-buffer id 'openstack-server-mode)   ; returns the buffer
+(openstack-display id 'openstack-server-mode)  ; pops it
 #+end_src
 
-Read a field without case, because =RESOURCE show= prints lower
-case fields and =RESOURCE list= prints title case columns:
+=openstack-buffer= builds the display buffer and starts the refresh without selecting a window.
+=openstack-display= pops that buffer.
+
+** Read fields and handle errors
+
+Field access ignores case because =RESOURCE show= prints lower-case fields and =RESOURCE list= prints title-case columns:
 
 #+begin_src elisp
-  (openstack-resource-id data)      ; the id of a show, the ID of a row
-  (openstack-resource-name data)
-  (openstack-resource-field data "status")
+(openstack-resource-id data)      ; the id of a show, the ID of a row
+(openstack-resource-name data)
+(openstack-resource-field data "status")
 #+end_src
 
-The data keeps the wire shape.  Pass the hash table on when the
-exact keys matter.
+The data keeps the wire shape.
+Pass the hash table on when the exact keys matter.
 
-Every error derives from =openstack-error=.  A failing client
-signals =openstack-cli-error=, an unknown type signals
-=openstack-resource-error=, and both stay catchable as
-=openstack-error=:
+Every error derives from =openstack-error=.
+A failing client signals =openstack-cli-error=, an unknown type signals =openstack-resource-error=, and both remain catchable as =openstack-error=:
 
 #+begin_src elisp
-  (condition-case err
-      (openstack-resource-show "server" id)
-    (openstack-error (message "%s" (error-message-string err))))
+(condition-case err
+    (openstack-resource-show "server" id)
+  (openstack-error
+   (message "%s" (error-message-string err))))
 #+end_src
 
-The registry holds the definition of each type
-(=openstack-resource-definition=, =openstack-resource-arguments=,
-=openstack-resource-fields=).  The table =openstack-resource-types=
-adds the mode and the display command for the prompts, the Org
-links and the xref backend.
+** Inspect the registry and parents
 
-The parent of a type comes from the same registry, so a consumer
-climbs the hierarchy without a mode:
+The registry holds the definition of each type through =openstack-resource-definition=, =openstack-resource-arguments=, and =openstack-resource-fields=.
+=openstack-resource-types= adds the mode and display command used by prompts, Org links, and xref.
+
+The parent of a type comes from the same registry, so a consumer can climb the hierarchy without a mode:
 
 #+begin_src elisp
-  (openstack-resource-parent-type "server")        ; "project"
-  (openstack-resource-parent-id "server" data)     ; the project ID
-  (openstack-resource-parent-arguments "server" id) ; ("--project" id)
+(openstack-resource-parent-type "server")         ; "project"
+(openstack-resource-parent-id "server" data)      ; the project ID
+(openstack-resource-parent-arguments "server" id) ; ("--project" id)
 #+end_src
 
-A type without a single parent returns nil.  The command
-=openstack-go-to-parent= reads the same functions.  A parent field
-that holds a list of IDs, as a listener reports its
-=loadbalancers=, answers its first element.
+A type without a single parent returns nil.
+=openstack-go-to-parent= reads the same functions.
+A parent field that holds a list of IDs, as a listener reports its =loadbalancers=, answers its first element.
 
-A resource that the client shows through its parent names the
-argument order in its definition, and
-=openstack-resource-show-arguments= fills it:
+A resource shown through its parent names the argument order in its definition, and =openstack-resource-show-arguments= fills it:
 
 #+begin_src elisp
-  (openstack-resource-show-arguments "server" id)          ; (id)
-  (openstack-resource-show-arguments "member" id pool-id)  ; (pool-id id)
+(openstack-resource-show-arguments "server" id)          ; (id)
+(openstack-resource-show-arguments "member" id pool-id)  ; (pool-id id)
 #+end_src
 
-* Design
+* Resource definitions and design
 
-=openstack-mode= is the base mode.  It keeps a buffer-local
-=openstack--id=, renders a minimal view of the resource, and
-provides ID handling.  Resource-specific modes (servers,
-volumes, images, networks, ...) derive from it and set
-=openstack-fetch-function= and =openstack-render-function= to
-their own fetcher and renderer.  The fetcher of a generated mode
-calls the data layer (=openstack-show-fetch= wraps
-=openstack-resource-show-async=), so a mode and a library consumer
-read the same data through the same definition.  The server
-definition is the reference implementation of that contract:
+=openstack-resources.el= holds every resource type, one =openstack-define-resource= form each:
 
 #+begin_src elisp
-  ;; openstack-resources.el (excerpt)
-  (openstack-define-resource "server"
-    :noun "servers"
-    :id-prefix "compute"
-    :fields '("name" "status" "host_status" "vm_state"
-              "OS-EXT-AZ:availability_zone" "project_id"
-              "flavor" "addresses" "image"
-              "created_at" "updated_at")
-    :parent '(:type "project" :field "project_id"
-              :arguments ("--project" :id))
-    :list-fields '("ID" "Name" "Status" "Host" "Task State"
-                   "Networks" "Image Name" "Flavor"))
+(openstack-define-resource "volume"
+  :noun "volumes"
+  :id-prefix "volumes"
+  :fields '("name" "status" "size")
+  :list-fields '("ID" "Name" "Status"))
 #+end_src
 
-The macro writes the modes from that one form: the show mode sets
-=openstack-fetch-function= to a fetcher that wraps
-=openstack-show-fetch= with the type, and =openstack-render-function=
-to the renderer of the definition.  No generated mode carries a
-type string of its own.
+The macro writes both modes, their display commands, fetchers, renderers, and the defcustoms of buffer names, field orders, and list arguments.
+The resource name appears once, so prompts, fetchers, buffer names, dashboard URLs, and the registry cannot disagree.
 
-The fetch runs asynchronously, so Emacs never blocks on the
-client.  Display buffers refresh themselves through
-=auto-revert-mode=, one fetch per =openstack-refresh-interval=
-seconds (see =openstack-auto-revert=); =revert-buffer= (=g=)
-forces a refresh.  Unchanged data is not re-rendered, so point
-and marks survive a refresh.  The client authenticates on every
-call; a token cache belongs to the native API layer, because an
-=openstack= run validates its token against the identity server
-anyway.
+The optional keys are:
 
-A display buffer shows data from a cloud, not a file: it starts
-in =temporary-file-directory=, so =project.el=, version control
-and language servers stay out of it.  The JSON view does the
-same.
+| Key                      | Meaning                                                           |
+|--------------------------+-------------------------------------------------------------------|
+| =:cli=                   | Client command when it differs from the type                      |
+| =:title=                 | Show-buffer title and mode name; defaults to the capitalized type |
+| =:url-suffix=            | Trailing dashboard path segments                                  |
+| =:list-arguments=        | Extra arguments for =RESOURCE list=                               |
+| =:list-prefix-arguments= | Extra list arguments when the display command gets a prefix       |
+| =:show-arguments=        | Argument template after =show=, using =:id= and =:parent=         |
+| =:parent=                | Parent type, ID field or fields, and list-filter arguments        |
 
-* Demo
+A multiword =:cli= such as =security group= runs as separate arguments.
+=:show-arguments= preserves the order of commands such as =loadbalancer member show POOL MEMBER=.
+A =:parent= spec has the form =(:type TYPE :field FIELD :arguments ARGUMENTS)=, with =:id= standing for the parent ID.
 
-The repository ships =mock-openstack=, a fake =openstack= client
-emitting canned JSON, so the modes can be tried without a cloud:
+The macro records the definition in =openstack-resource-definitions= and adds the type to =openstack-resource-types=.
+The order of the forms is the order of that table.
+=openstack-mode.el= ends with an autoloaded =require= of the resource file, so an installed package fills the registry at startup.
+
+=openstack-mode= is the base show mode.
+It keeps a buffer-local =openstack--id=, renders a minimal resource view, and provides ID handling.
+Resource-specific modes derive from it and set =openstack-fetch-function= and =openstack-render-function=.
+The generated fetcher wraps =openstack-show-fetch= with its type, and =openstack-show-fetch= calls =openstack-resource-show-async=.
+A mode and a library consumer therefore read through the same definition, and no generated mode carries its own type string.
+
+The server definition is the reference implementation:
 
 #+begin_src elisp
-  (require 'openstack)
-  (setq openstack-program
-        (expand-file-name "mock-openstack" "/path/to/repo"))
-  (openstack-server-display "b40b9091-4b4a-4a89-a1d1-2f0d6d1b8f01")
+(openstack-define-resource "server"
+  :noun "servers"
+  :id-prefix "compute"
+  :fields '("name" "status" "host_status" "vm_state"
+            "OS-EXT-AZ:availability_zone" "project_id"
+            "flavor" "addresses" "image"
+            "created_at" "updated_at")
+  :parent '(:type "project" :field "project_id"
+            :arguments ("--project" :id))
+  :list-fields '("ID" "Name" "Status" "Host" "Task State"
+                 "Networks" "Image Name" "Flavor"))
 #+end_src
+
+Display buffers refresh through =auto-revert-mode=, one fetch per =openstack-refresh-interval= seconds; =revert-buffer= forces a refresh.
+Unchanged data is not re-rendered, so point and marks survive.
+The client authenticates on every call.
+A token cache belongs to the native API layer, because an =openstack= run validates its token against the identity server anyway.
+
+A display buffer shows cloud data rather than a file, so it starts in =temporary-file-directory=.
+This keeps =project.el=, version control, and language servers out of it.
+The JSON view does the same.
+
+* Source layout
+
+| File                     | Purpose                                                                          |
+|--------------------------+----------------------------------------------------------------------------------|
+| =LICENSE=                | AGPLv3                                                                           |
+| =flake.lock=             | Pinned flake inputs                                                              |
+| =flake.nix=              | Nix flake on the house Emacs part: melpaBuild, ERT, lint, and treefmt            |
+| =ol-openstack.el=        | Org link type =openstack:= for resources                                         |
+| =openstack-api.el=       | REST layer: asynchronous request, timeout, cancellation, and JSON                |
+| =openstack-cli.el=       | CLI layer: sync/async access to =openstack-program=                              |
+| =openstack-console.el=   | Console log view of a server, over the text path                                 |
+| =openstack-data.el=      | Data layer: resource registry, sync and async show/list, cache, and accessors    |
+| =openstack-error.el=     | Package-wide parent condition =openstack-error=                                  |
+| =openstack-evil.el=      | Optional Evil bindings for show and list buffers                                 |
+| =openstack-mode.el=      | Display layer: section-based base mode, collection base mode, and resource macro |
+| =openstack-read.el=      | ID completion and type and name lookups                                          |
+| =openstack-resources.el= | Resource types, one macro call each                                              |
+| =openstack-url.el=       | =openstack:= URL scheme for =browse-url=                                         |
+| =openstack-xref.el=      | xref backend: =M-.= on a resource ID                                             |
+| =openstack.el=           | Entry library: data layer, base mode, cache, console, and resource types         |
 
 * Building
 
@@ -1074,21 +822,12 @@ nix flake check    # ERT + lint + formatting
 nix fmt            # nixfmt via treefmt
 #+end_src
 
-The build byte-compiles the package with warnings as errors, then
-runs the ERT suite over the =test/*-test.el= glob.  Tests live in
-=test/=, one file per source unit, and
-=test/openstack-test-helper.el= holds the shared helpers.  The
-optional =openstack-evil.el= compiles against an evil the package
-does not depend on, so a user who never loads it installs nothing.
-=nix flake check= builds the package derivation itself (so the tests
-run there too) plus =checks.lint=, which runs package-lint and
-checkdoc over the package and the test tree, and the treefmt
-formatting check.
-A =;; NIX-EMACS-PROGRAM:= annotation above =openstack-program=
-rewrites its default to the store path of the nixpkgs
-=openstackclient-full= binary.  The version follows
-=0.1.0-unstable-YYYY-MM-DD=: the =Version:= header of
-=openstack.el= and the date of the last source commit.
+The build byte-compiles the package with warnings as errors, then runs the ERT suite over =test/*-test.el=.
+Tests live in =test/=, one file per source unit, and =test/openstack-test-helper.el= holds the shared helpers.
+The optional =openstack-evil.el= compiles against an Evil that the package does not depend on, so a user who never loads it installs nothing.
+=nix flake check= builds the package derivation, which runs the tests, plus =checks.lint= for package-lint and checkdoc and the treefmt formatting check.
+A =;; NIX-EMACS-PROGRAM:= annotation above =openstack-program= rewrites its default to the store path of the nixpkgs =openstackclient-full= binary.
+The version follows =0.1.0-unstable-YYYY-MM-DD=: the =Version:= header of =openstack.el= and the date of the last source commit.
 
 * License
 
