@@ -309,6 +309,7 @@ Jumping to the bookmark reopens that view.
 Every row below names the show and list commands of one resource type.
 All commands are interactive.
 The show mode is =openstack-TYPE-mode= and the list mode is =openstack-TYPE-list-mode=, with the hyphenated type used where the command has more than one word.
+The modes are not commands: each display command enters its mode in the buffer it names, so =M-x= lists the command and not the mode.
 
 | Service        | Resource       | Show command                       | List command                            | Parent        |
 |----------------+----------------+------------------------------------+-----------------------------------------+---------------|

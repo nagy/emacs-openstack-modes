@@ -3672,7 +3672,9 @@ TYPE is the client's resource command name as a string, for example
 \"server\" or \"container\".  Every symbol the macro defines starts
 with `openstack-TYPE': the show and list modes, their display
 commands, fetchers, renderers and the defcustoms of their buffer
-names, field orders and client arguments.
+names, field orders and client arguments.  The two modes are not
+commands: their display commands enter them in the buffer they
+name.
 
 PROPERTIES is a plist with these keys:
 
@@ -3804,7 +3806,11 @@ Derives from `openstack-mode', inheriting the ID handling, the
 refresh pipeline and bookmark support.  Fetching and rendering are
 set buffer-locally to the %s-specific fetcher and renderer; they
 can be overridden globally like any other `openstack-mode' buffer.
-The dashboard URL uses the `%s' prefix." type type id-prefix)
+The dashboard URL uses the `%s' prefix.  The mode is not a
+command: `%s' enters it in the buffer it names, because entering
+it anywhere else would only make that buffer read-only."
+                  type type id-prefix display)
+         :interactive nil
          (setq-local openstack-fetch-function #',fetch)
          (setq-local openstack-render-function #',render)
          (setq-local openstack-id-prefix ,id-prefix)
@@ -3906,8 +3912,12 @@ OpenStack collections, so the table has a clickable column header,
 per-column sorting and column resizing.  The buffer has no resource
 ID and the ID commands do not apply.  The %s are fetched with
 `openstack %s list' through the asynchronous CLI layer; RET or
-`mouse-2' on a row opens the %s's show buffer (`%s')."
-                  noun noun cli type display)
+`mouse-2' on a row opens the %s's show buffer (`%s').  The mode is
+not a command: `%s' enters it in the buffer it names, because
+entering it anywhere else would fetch into a buffer that has no
+name, no scope and no arguments of its own."
+                  noun noun cli type display list-display)
+         :interactive nil
          (setq-local openstack-fetch-function #',list-fetch)
          (setq-local openstack-render-function #',list-render)
          (setq-local openstack-id-prefix ,id-prefix)

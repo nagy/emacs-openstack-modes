@@ -161,6 +161,22 @@ commands of an OpenStack buffer and `M-x' can hide them elsewhere."
                      openstack-open-web))
     (should-not (command-modes command))))
 
+(ert-deftest openstack-mode-resource-modes-are-not-commands ()
+  "The generated show and list modes are not commands.
+A mode only fills the buffer that its display command names, so
+`M-x' must not offer it: entering it in a file buffer would make
+that buffer read-only and move its `default-directory'.  The base
+mode stays a command, because `M-x openstack-mode' is how a reader
+starts it in a buffer of their own."
+  (should openstack-resource-definitions)
+  (dolist (cell openstack-resource-definitions)
+    (dolist (key '(:mode :list-mode))
+      (let ((mode (plist-get (cdr cell) key)))
+        (should mode)
+        (should-not (commandp mode)))))
+  (should (commandp 'openstack-mode))
+  (should (commandp 'openstack-list-mode)))
+
 (ert-deftest openstack-mode-resource-autoloads ()
   "The mode file loads the resource definitions from the autoloads.
 The macro writes the commands, so no cookie can precede them in the

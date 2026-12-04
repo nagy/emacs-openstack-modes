@@ -67,6 +67,11 @@ tests do.
   `browse-url-default-handlers` before the library loads.
   `test/openstack-mode-test.el` checks every copied form.
 - Every face lives in `openstack-mode.el` and inherits a standard face.
+- A mode that only a display command enters sets `:interactive nil`, so
+  `M-x` offers the command alone and no stray `M-x` makes a file buffer
+  read-only or moves its `default-directory`.  `openstack-mode` and
+  `openstack-list-mode` stay commands; `test/openstack-mode-test.el`
+  checks both halves.
 - Declare a function of another file with `declare-function` instead of adding a
   `require`. Never silence a warning to get the same effect, because a silence
   passes the build.
