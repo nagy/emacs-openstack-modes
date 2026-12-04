@@ -237,6 +237,22 @@ EOF
 ]
 EOF
         ;;
+    # `console log show' prints plain text, so the text path of
+    # openstack-cli appends no formatter and this output has no JSON shape.
+    "console log show b40b9091-4b4a-4a89-a1d1-2f0d6d1b8f01"*)
+        cat <<'EOF'
+[    0.000000] Linux version 6.8.0-31-generic (buildd@lcy02)
+[    0.000000] Command line: BOOT_IMAGE=/boot/vmlinuz-6.8.0-31-generic
+[    0.412330] virtio_blk virtio1: [vda] 20971520 512-byte sectors
+[    1.204881] cloud-init[612]: Cloud-init v. 24.1 running 'init' at
+[    1.987412] systemd[1]: Reached target Multi-User System.
+Ubuntu 24.04 LTS web-1 ttyS0
+
+web-1 login: 
+EOF
+        ;;
+    "console log show"*)
+        die "server" "'${args[3]}'" ;;
     "server delete"*|"volume delete"*|"image delete"*|"network delete"*)
         exit 0 ;;
     "server stop"*|"server start"*)

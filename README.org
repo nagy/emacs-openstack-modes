@@ -76,7 +76,8 @@ The optional layers keep their own libraries: =openstack-xref=, =openstack-url=,
 
 ** Try it without a cloud
 
-The repository ships =mock-openstack=, a fake client that emits canned JSON.
+The repository ships =mock-openstack=, a fake client that emits canned JSON
+(and the plain text of a console log).
 From an Emacs where =magit-section= is available, evaluate:
 
 #+begin_src elisp
@@ -97,6 +98,7 @@ Try this short tour:
 4. Press =J= to inspect the fetched JSON, then =q= to leave the JSON buffer.
 5. Press =c= to copy the server ID.
 6. Press =p= to return to the buffer that opened the server.
+7. Run =M-x openstack-console-log= on =web-1= to open its serial console log.
 
 The mock client also contains canned volume, image, network, and project data.
 
