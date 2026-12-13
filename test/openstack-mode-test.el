@@ -39,6 +39,28 @@ The buffer is put into `openstack-mode' with ID
       (openstack--refresh))
     buf))
 
+(defmacro openstack-test--with-resource-buffer (&rest body)
+  "Run BODY in a fresh resource buffer, then kill the buffer."
+  (declare (indent 0) (debug (body)))
+  `(let ((buffer (openstack-test--make-resource-buffer)))
+     (unwind-protect
+         (with-current-buffer buffer
+           ,@body)
+       (kill-buffer buffer))))
+
+(defmacro openstack-test--with-manual-fetch (renderer &rest body)
+  "Install RENDERER and a fetch that answers on demand, then run BODY.
+RENDERER becomes `openstack-render-function'.  BODY calls
+`openstack--refresh' to capture `success-fn' and answers the fetch
+with `(funcall success-fn DATA)'."
+  (declare (indent 1) (debug (form body)))
+  `(let ((success-fn nil))
+     (setq-local openstack-fetch-function
+                 (lambda (_id success _error)
+                   (setq success-fn success)))
+     (setq-local openstack-render-function ,renderer)
+     ,@body))
+
 (defun openstack-test--line ()
   "Return the text of the current line without its properties."
   (buffer-substring-no-properties (line-beginning-position)
@@ -74,7 +96,9 @@ symbol inside it."
 (ert-deftest openstack-mode-autoloads ()
   "Every user-facing entry point carries an autoload cookie.
 A fresh install must reach `openstack-display' and friends without
-an explicit `require'."
+an explicit `require'.  The macro writes the resource commands, so
+no cookie can precede them in the source; one autoloaded require
+loads the definitions instead."
   (let ((source (with-temp-buffer
                   (insert-file-contents
                    (openstack-test--source "openstack-mode.el"))
@@ -91,10 +115,14 @@ an explicit `require'."
       (should (string-match-p
                (format "^;;;###autoload\n(\\(?:defun\\|define-derived-mode\\) %s\\b"
                        (regexp-quote entry))
-               source)))))
+               source)))
+    (should (string-match-p
+             "^;;;###autoload (require 'openstack-resources)$"
+             source))))
 
-(ert-deftest openstack-mode-display-parent-of-a-child-row ()
-  "A child row names its parent through the text property."
+(ert-deftest openstack-mode-display-parent-of-a-row ()
+  "A row names its parent through the text property or the table scope.
+A table scoped by another type names no parent for a listener."
   (with-temp-buffer
     (openstack-list-mode)
     (let ((inhibit-read-only t))
@@ -104,10 +132,7 @@ an explicit `require'."
                                  'openstack-ref-type "member"
                                  'openstack-ref-parent "pool-1")))
     (goto-char (point-min))
-    (should (equal (openstack--object-parent "member") "pool-1"))))
-
-(ert-deftest openstack-mode-display-parent-of-a-scoped-table ()
-  "A row of a scoped table sits below the parent of the table."
+    (should (equal (openstack--object-parent "member") "pool-1")))
   (with-temp-buffer
     (openstack-list-mode)
     (setq-local openstack-list--scope '(:type "pool" :id "pool-1"))
@@ -118,7 +143,6 @@ an explicit `require'."
                                  'openstack-ref-type "member")))
     (goto-char (point-min))
     (should (equal (openstack--object-parent "member") "pool-1"))
-    ;; A table scoped by another type names no parent for a listener.
     (should (null (openstack--object-parent "listener")))))
 
 (ert-deftest openstack-mode-buffer-keeps-the-display-parent ()
@@ -176,18 +200,6 @@ starts it in a buffer of their own."
         (should-not (commandp mode)))))
   (should (commandp 'openstack-mode))
   (should (commandp 'openstack-list-mode)))
-
-(ert-deftest openstack-mode-resource-autoloads ()
-  "The mode file loads the resource definitions from the autoloads.
-The macro writes the commands, so no cookie can precede them in the
-source; one autoloaded require loads the definitions instead."
-  (let ((source (with-temp-buffer
-                  (insert-file-contents
-                   (openstack-test--source "openstack-mode.el"))
-                  (buffer-string))))
-    (should (string-match-p
-             "^;;;###autoload (require 'openstack-resources)$"
-             source))))
 
 (ert-deftest openstack-autoload-cookie-names-a-definition ()
   "Every package symbol of a copied autoload form has a definition.
@@ -247,14 +259,11 @@ so an archive install pulls it in."
 
 (ert-deftest openstack-mode-basic ()
   "Buffer gets the mode with a read-only, dedicated buffer."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (should (eq major-mode 'openstack-mode))
-          (should (equal mode-name "OpenStack Resource"))
-          (should buffer-read-only)
-          (should (string-match-p "^OpenStack resource" (buffer-string))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (should (eq major-mode 'openstack-mode))
+    (should (equal mode-name "OpenStack Resource"))
+    (should buffer-read-only)
+    (should (string-match-p "^OpenStack resource" (buffer-string)))))
 
 (ert-deftest openstack-buffers-drop-the-project-directory ()
   "The variable `temporary-file-directory' holds the directory of every OpenStack buffer.
@@ -290,12 +299,9 @@ project and no version-controlled tree."
         (when (buffer-live-p b) (kill-buffer b))))))
 (ert-deftest openstack-mode-copy-id ()
   "`openstack-copy-id' puts the ID on the kill ring."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (openstack-copy-id)
-          (should (equal (car kill-ring) "res-123")))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (openstack-copy-id)
+    (should (equal (car kill-ring) "res-123"))))
 
 (ert-deftest openstack-mode-copy-id-no-id ()
   "Copying without an ID signals a user-error."
@@ -452,68 +458,44 @@ so `openstack-copy-id' copies an ID and not `ID][name]]'."
 
 (ert-deftest openstack-mode-pop-missing-origin ()
   "Popping without an origin buffer signals a user-error."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (setq-local openstack--origin-buffer nil)
-          (should-error (openstack-pop) :type 'user-error))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (setq-local openstack--origin-buffer nil)
+    (should-error (openstack-pop) :type 'user-error)))
 
 (ert-deftest openstack-mode-set-id ()
   "`openstack-set-id' updates the buffer-local ID."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (openstack-set-id "new-id")
-          (should (equal openstack--id "new-id")))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (openstack-set-id "new-id")
+    (should (equal openstack--id "new-id"))))
 
 (ert-deftest openstack-mode-format-url ()
-  "URL is built from base URL, prefix and ID."
-  (let ((openstack-web-base-url "https://horizon.example.org")
-        (openstack-id-prefix "servers"))
-    (should (equal (openstack-dashboard-url "abc-123")
-                   "https://horizon.example.org/servers/abc-123"))))
-
-(ert-deftest openstack-mode-format-url-trailing-slash ()
-  "A trailing slash in the base URL is trimmed."
-  (let ((openstack-web-base-url "https://horizon.example.org/")
-        (openstack-id-prefix "servers"))
-    (should (equal (openstack-dashboard-url "abc-123")
-                   "https://horizon.example.org/servers/abc-123"))))
-
-(ert-deftest openstack-mode-format-url-suffix ()
-  "A URL suffix follows the ID, for Horizon detail pages."
-  (let ((openstack-web-base-url "https://horizon.example.org")
-        (openstack-id-prefix "/project/networks/")
-        (openstack-url-suffix "/detail"))
-    (should (equal (openstack-dashboard-url "abc-123")
-                   "https://horizon.example.org/project/networks/abc-123/detail"))))
-
-(ert-deftest openstack-mode-format-url-no-suffix ()
-  "The default URL suffix adds nothing after the ID."
-  (let ((openstack-web-base-url "https://horizon.example.org")
-        (openstack-id-prefix "servers")
-        (openstack-url-suffix ""))
-    (should (equal (openstack-dashboard-url "abc-123")
-                   "https://horizon.example.org/servers/abc-123"))))
+  "The dashboard URL joins the base URL, the prefix, the ID and the suffix.
+A trailing slash of the base URL is trimmed, and the default suffix
+adds nothing."
+  (dolist (case '(("servers" "" "https://horizon.example.org"
+                   "https://horizon.example.org/servers/abc-123")
+                  ("servers" "" "https://horizon.example.org/"
+                   "https://horizon.example.org/servers/abc-123")
+                  ("/project/networks/" "/detail" "https://horizon.example.org"
+                   "https://horizon.example.org/project/networks/abc-123/detail")))
+    (let ((openstack-web-base-url (nth 2 case))
+          (openstack-id-prefix (nth 0 case))
+          (openstack-url-suffix (nth 1 case)))
+      (should (equal (openstack-dashboard-url "abc-123") (nth 3 case))))))
 
 (ert-deftest openstack-mode-bookmark-record ()
   "`openstack--bookmark-make-record' stores the ID and the mode."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((record (openstack--bookmark-make-record)))
-            (should (equal (bookmark-prop-get record 'openstack-id)
-                           "res-123"))
-            (should (eq (bookmark-prop-get record 'openstack-mode)
-                        'openstack-mode))
-            (should (equal (car record) "res-123 ::OpenStack"))
-            ;; A live buffer object in the record dies with the session.
-            (should-not (assq 'buffer (cdr record)))
-            (should (equal (bookmark-prop-get record 'handler)
-                           'openstack-bookmark-jump))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (let ((record (openstack--bookmark-make-record)))
+      (should (equal (bookmark-prop-get record 'openstack-id)
+                     "res-123"))
+      (should (eq (bookmark-prop-get record 'openstack-mode)
+                  'openstack-mode))
+      (should (equal (car record) "res-123 ::OpenStack"))
+      ;; A live buffer object in the record dies with the session.
+      (should-not (assq 'buffer (cdr record)))
+      (should (equal (bookmark-prop-get record 'handler)
+                     'openstack-bookmark-jump)))))
 
 (ert-deftest openstack-mode-bookmark-jump ()
   "Jumping to a bookmark displays the ID in the recorded mode."
@@ -531,162 +513,123 @@ so `openstack-copy-id' copies an ID and not `ID][name]]'."
 
 (ert-deftest openstack-mode-revert ()
   "`revert-buffer' keeps the buffer content intact."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (revert-buffer)
-          (should (string-match-p "ID: res-123" (buffer-string))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (revert-buffer)
+    (should (string-match-p "ID: res-123" (buffer-string)))))
 
 (ert-deftest openstack-mode-refresh-async-render ()
   "Delivered data renders asynchronously through the fetch pipeline.
 The fetch callback renders into the buffer after the fetch
 returned; until then the old content stays."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let (success-fn)
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq success-fn success)))
-            (setq-local openstack-render-function
-                        (lambda (id data) (insert (format "%s|%s" id data))))
-            (openstack--refresh)
-            (should success-fn)
-            (should (string-match-p "ID: res-123" (buffer-string)))
-            (funcall success-fn "data-1")
-            (should (equal (buffer-string) "res-123|data-1"))
-            (should-not openstack--pending)))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (openstack-test--with-manual-fetch
+        (lambda (id data) (insert (format "%s|%s" id data)))
+      (openstack--refresh)
+      (should success-fn)
+      (should (string-match-p "ID: res-123" (buffer-string)))
+      (funcall success-fn "data-1")
+      (should (equal (buffer-string) "res-123|data-1"))
+      (should-not openstack--pending))))
 
 (ert-deftest openstack-mode-render-keeps-buffer-unmodified ()
   "A read-only display buffer stays unmodified after a render."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (should buffer-read-only)
-          (should-not (buffer-modified-p))
-          (let (success-fn)
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq success-fn success)))
-            (setq-local openstack-render-function
-                        (lambda (_id data) (insert data)))
-            (openstack--refresh)
-            (funcall success-fn "new-data")
-            (should (string-match-p "new-data" (buffer-string)))
-            (should-not (buffer-modified-p))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (should buffer-read-only)
+    (should-not (buffer-modified-p))
+    (openstack-test--with-manual-fetch
+        (lambda (_id data) (insert data))
+      (openstack--refresh)
+      (funcall success-fn "new-data")
+      (should (string-match-p "new-data" (buffer-string)))
+      (should-not (buffer-modified-p)))))
 
 (ert-deftest openstack-mode-refresh-skips-in-flight-fetch ()
   "A second refresh while one runs starts no new fetch."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((calls 0))
-            (setq-local openstack-fetch-function
-                        (lambda (_id _success _error)
-                          (setq calls (1+ calls))))
-            (openstack--refresh)
-            (openstack--refresh)
-            (should (= calls 1))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (let ((calls 0))
+      (setq-local openstack-fetch-function
+                  (lambda (_id _success _error)
+                    (setq calls (1+ calls))))
+      (openstack--refresh)
+      (openstack--refresh)
+      (should (= calls 1)))))
 
 (ert-deftest openstack-mode-refresh-unchanged-data-keeps-point ()
   "Unchanged data leaves the buffer, point and marks alone."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((success-fn nil)
-                (renders 0))
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq success-fn success)))
-            (setq-local openstack-render-function
-                        (lambda (_id data)
-                          (setq renders (1+ renders))
-                          (insert data)))
-            (openstack--refresh)
-            (funcall success-fn "same")
-            (should (= renders 1))
-            (goto-char (point-min))
-            (forward-char 2)
-            (let ((point (point)))
-              (openstack--refresh)
-              (funcall success-fn "same")
-              (should (= renders 1))
-              (should (= (point) point)))
-            ;; Fresh data re-renders.
-            (openstack--refresh)
-            (funcall success-fn "other")
-            (should (= renders 2))
-            (should (equal (buffer-string) "other"))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (let ((success-fn nil)
+          (renders 0))
+      (setq-local openstack-fetch-function
+                  (lambda (_id success _error)
+                    (setq success-fn success)))
+      (setq-local openstack-render-function
+                  (lambda (_id data)
+                    (setq renders (1+ renders))
+                    (insert data)))
+      (openstack--refresh)
+      (funcall success-fn "same")
+      (should (= renders 1))
+      (goto-char (point-min))
+      (forward-char 2)
+      (let ((point (point)))
+        (openstack--refresh)
+        (funcall success-fn "same")
+        (should (= renders 1))
+        (should (= (point) point)))
+      ;; Fresh data re-renders.
+      (openstack--refresh)
+      (funcall success-fn "other")
+      (should (= renders 2))
+      (should (equal (buffer-string) "other")))))
 
 (ert-deftest openstack-mode-refresh-keeps-point-on-the-same-field ()
   "A field that appears above point does not carry the reader away.
 The record names the line by its field, so a wider field name that
 changes the value column leaves point on the same field."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((success-fn nil))
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq success-fn success)))
-            (setq-local openstack-render-function
-                        (lambda (id data)
-                          (openstack-render-fields "Server" id data nil)))
-            (openstack--refresh)
-            (funcall success-fn
-                     (openstack-test--parse
-                      "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
-            (goto-char (point-min))
-            (search-forward "ACTIVE")
-            (let ((column (current-column)))
-              (openstack--refresh)
-              (funcall success-fn
-                       (openstack-test--parse
-                        (concat "{\"availability_zone\": \"nova\", "
-                                "\"name\": \"web-1\", "
-                                "\"status\": \"ACTIVE\"}")))
-              (should (string-match-p "\\`status:" (openstack-test--line)))
-              (should (string-match-p "ACTIVE" (openstack-test--line)))
-              ;; The column follows the line, clipped at its end.
-              (should (<= column (current-column)))
-              ;; The new field sorts above the one that holds point.
-              (should (equal (nth 1 (mapcar #'car (openstack--imenu-index)))
-                             "availability_zone")))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (openstack-test--with-manual-fetch
+        (lambda (id data) (openstack-render-fields "Server" id data nil))
+      (openstack--refresh)
+      (funcall success-fn
+               (openstack-test--parse
+                "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
+      (goto-char (point-min))
+      (search-forward "ACTIVE")
+      (let ((column (current-column)))
+        (openstack--refresh)
+        (funcall success-fn
+                 (openstack-test--parse
+                  (concat "{\"availability_zone\": \"nova\", "
+                          "\"name\": \"web-1\", "
+                          "\"status\": \"ACTIVE\"}")))
+        (should (string-match-p "\\`status:" (openstack-test--line)))
+        (should (string-match-p "ACTIVE" (openstack-test--line)))
+        ;; The column follows the line, clipped at its end.
+        (should (<= column (current-column)))
+        ;; The new field sorts above the one that holds point.
+        (should (equal (nth 1 (mapcar #'car (openstack--imenu-index)))
+                       "availability_zone"))))))
 
 (ert-deftest openstack-mode-refresh-keeps-the-column-of-point ()
   "A render keeps the column of point on a line that keeps its width."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((success-fn nil))
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq success-fn success)))
-            (setq-local openstack-render-function
-                        (lambda (id data)
-                          (openstack-render-fields "Server" id data nil)))
-            (openstack--refresh)
-            (funcall success-fn
-                     (openstack-test--parse
-                      "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
-            (goto-char (point-min))
-            (search-forward "ACTIVE")
-            (let ((column (current-column)))
-              (openstack--refresh)
-              ;; A short field name keeps the column of the values.
-              (funcall success-fn
-                       (openstack-test--parse
-                        (concat "{\"az\": \"nova\", \"name\": \"web-1\", "
-                                "\"status\": \"ACTIVE\"}")))
-              (should (equal (openstack-test--line) "status: ACTIVE"))
-              (should (= (current-column) column)))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (openstack-test--with-manual-fetch
+        (lambda (id data) (openstack-render-fields "Server" id data nil))
+      (openstack--refresh)
+      (funcall success-fn
+               (openstack-test--parse
+                "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
+      (goto-char (point-min))
+      (search-forward "ACTIVE")
+      (let ((column (current-column)))
+        (openstack--refresh)
+        ;; A short field name keeps the column of the values.
+        (funcall success-fn
+                 (openstack-test--parse
+                  (concat "{\"az\": \"nova\", \"name\": \"web-1\", "
+                          "\"status\": \"ACTIVE\"}")))
+        (should (equal (openstack-test--line) "status: ACTIVE"))
+        (should (= (current-column) column))))))
 
 (ert-deftest openstack-mode-refresh-keeps-point-on-a-reference ()
   "A line of a reference list keeps its place by the ID it shows.
@@ -696,13 +639,8 @@ record names the resource ID of the line."
         (openstack-reference-fields '(("subnets" . "subnet"))))
     (unwind-protect
         (with-current-buffer buf
-          (let ((success-fn nil))
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq success-fn success)))
-            (setq-local openstack-render-function
-                        (lambda (id data)
-                          (openstack-render-fields "Network" id data nil)))
+          (openstack-test--with-manual-fetch
+              (lambda (id data) (openstack-render-fields "Network" id data nil))
             (openstack--refresh)
             (funcall success-fn
                      (openstack-test--parse
@@ -730,13 +668,8 @@ points into, so the pipeline restores every other window too."
         (other nil))
     (unwind-protect
         (with-current-buffer buf
-          (let ((success-fn nil))
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq success-fn success)))
-            (setq-local openstack-render-function
-                        (lambda (id data)
-                          (openstack-render-fields "Server" id data nil)))
+          (openstack-test--with-manual-fetch
+              (lambda (id data) (openstack-render-fields "Server" id data nil))
             (openstack--refresh)
             (funcall success-fn
                      (openstack-test--parse
@@ -766,26 +699,23 @@ points into, so the pipeline restores every other window too."
 
 (ert-deftest openstack-mode-refresh-error-keeps-content ()
   "A failed fetch keeps the old content and reports in the header line."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((success-fn nil)
-                (error-fn nil)
-                (content (buffer-string)))
-            (setq-local openstack-fetch-function
-                        (lambda (_id success error)
-                          (setq success-fn success error-fn error)))
-            (openstack--refresh)
-            (funcall error-fn '(openstack-cli-error :stderr "auth failed"))
-            (should (equal (buffer-string) content))
-            (should (string-match-p "auth failed" header-line-format))
-            (should openstack--last-error)
-            ;; The next successful fetch clears the error.
-            (openstack--refresh)
-            (funcall success-fn "fine")
-            (should-not header-line-format)
-            (should-not openstack--last-error)))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (let ((success-fn nil)
+          (error-fn nil)
+          (content (buffer-string)))
+      (setq-local openstack-fetch-function
+                  (lambda (_id success error)
+                    (setq success-fn success error-fn error)))
+      (openstack--refresh)
+      (funcall error-fn '(openstack-cli-error :stderr "auth failed"))
+      (should (equal (buffer-string) content))
+      (should (string-match-p "auth failed" header-line-format))
+      (should openstack--last-error)
+      ;; The next successful fetch clears the error.
+      (openstack--refresh)
+      (funcall success-fn "fine")
+      (should-not header-line-format)
+      (should-not openstack--last-error))))
 
 (ert-deftest openstack-mode-kill-buffer-cancels-fetch ()
   "Killing the buffer deletes an in-flight fetch process."
@@ -809,115 +739,100 @@ points into, so the pipeline restores every other window too."
 
 (ert-deftest openstack-mode-stale-p-throttles-refreshes ()
   "`openstack--buffer-stale-p' throttles to `openstack-refresh-interval'."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((openstack-refresh-interval 30)
-                (openstack-refresh-visible-only nil))
-            (setq-local openstack--last-fetch-time (float-time))
-            (should-not (openstack--buffer-stale-p))
-            (setq-local openstack--last-fetch-time (- (float-time) 31))
-            (should (openstack--buffer-stale-p))
-            ;; An in-flight fetch is never interrupted.
-            (setq-local openstack--pending t)
-            (should-not (openstack--buffer-stale-p))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (let ((openstack-refresh-interval 30)
+          (openstack-refresh-visible-only nil))
+      (setq-local openstack--last-fetch-time (float-time))
+      (should-not (openstack--buffer-stale-p))
+      (setq-local openstack--last-fetch-time (- (float-time) 31))
+      (should (openstack--buffer-stale-p))
+      ;; An in-flight fetch is never interrupted.
+      (setq-local openstack--pending t)
+      (should-not (openstack--buffer-stale-p)))))
 
 (ert-deftest openstack-mode-stale-p-skips-hidden-buffers ()
   "Hidden buffers are never stale with `openstack-refresh-visible-only'.
 Buried resource buffers must not cost API calls for the rest of
 the session."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (setq-local openstack--last-fetch-time (- (float-time) 300))
-          (let ((openstack-refresh-visible-only t))
-            (should-not (openstack--buffer-stale-p)))
-          (let ((openstack-refresh-visible-only nil))
-            (should (openstack--buffer-stale-p))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (setq-local openstack--last-fetch-time (- (float-time) 300))
+    (let ((openstack-refresh-visible-only t))
+      (should-not (openstack--buffer-stale-p)))
+    (let ((openstack-refresh-visible-only nil))
+      (should (openstack--buffer-stale-p)))))
 
 (ert-deftest openstack-mode-refresh-unchanged-hash-data-keeps-point ()
   "Unchanged parsed JSON (hash tables) counts as unchanged data.
 `equal' compares hash tables by identity, so the pipeline uses
 `openstack--data-equal-p' for the comparison."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((success-fn nil)
-                (renders 0))
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq success-fn success)))
-            (setq-local openstack-render-function
-                        (lambda (_id data)
-                          (setq renders (1+ renders))
-                          (insert (gethash "name" data))))
-            (openstack--refresh)
-            (funcall success-fn
-                     (json-parse-string
-                      "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
-            (should (= renders 1))
-            ;; Same content in a fresh hash table: no re-render.
-            (openstack--refresh)
-            (funcall success-fn
-                     (json-parse-string
-                      "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
-            (should (= renders 1))
-            ;; Changed content re-renders.
-            (openstack--refresh)
-            (funcall success-fn
-                     (json-parse-string
-                      "{\"name\": \"web-1\", \"status\": \"SHUTOFF\"}"))
-            (should (= renders 2))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (let ((success-fn nil)
+          (renders 0))
+      (setq-local openstack-fetch-function
+                  (lambda (_id success _error)
+                    (setq success-fn success)))
+      (setq-local openstack-render-function
+                  (lambda (_id data)
+                    (setq renders (1+ renders))
+                    (insert (gethash "name" data))))
+      (openstack--refresh)
+      (funcall success-fn
+               (json-parse-string
+                "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
+      (should (= renders 1))
+      ;; Same content in a fresh hash table: no re-render.
+      (openstack--refresh)
+      (funcall success-fn
+               (json-parse-string
+                "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
+      (should (= renders 1))
+      ;; Changed content re-renders.
+      (openstack--refresh)
+      (funcall success-fn
+               (json-parse-string
+                "{\"name\": \"web-1\", \"status\": \"SHUTOFF\"}"))
+      (should (= renders 2)))))
 
 (ert-deftest openstack-mode-refresh-fetcher-error-does-not-freeze ()
   "A fetcher that signals reports the error and stays refreshable."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (setq-local openstack-fetch-function
-                      (lambda (_id _success _error)
-                        (user-error "Bad fetch args")))
-          (openstack--refresh)
-          (should-not openstack--pending)
-          (should openstack--last-error)
-          (should (string-match-p "Bad fetch args" header-line-format))
-          ;; The buffer keeps accepting refreshes.
-          (setq-local openstack-fetch-function
-                      (lambda (_id success _error)
-                        (funcall success "fine")))
-          (openstack--refresh)
-          (should-not openstack--last-error)
-          (should-not openstack--pending))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (setq-local openstack-fetch-function
+                (lambda (_id _success _error)
+                  (user-error "Bad fetch args")))
+    (openstack--refresh)
+    (should-not openstack--pending)
+    (should openstack--last-error)
+    (should (string-match-p "Bad fetch args" header-line-format))
+    ;; The buffer keeps accepting refreshes.
+    (setq-local openstack-fetch-function
+                (lambda (_id success _error)
+                  (funcall success "fine")))
+    (openstack--refresh)
+    (should-not openstack--last-error)
+    (should-not openstack--pending)))
 
 (ert-deftest openstack-mode-refresh-requested-while-busy ()
   "A manual refresh during a running fetch is not swallowed.
 It runs as soon as the running fetch completes."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((calls 0)
-                (success-fn nil))
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq calls (1+ calls))
-                          (setq success-fn success)))
-            (openstack--refresh)
-            ;; Like a user pressing g while the fetch runs.
-            (openstack--refresh)
-            (should (= calls 1))
-            (should openstack--refresh-requested)
-            (funcall success-fn "data")
-            ;; The pending request triggered a follow-up fetch.
-            (should (= calls 2))
-            (should openstack--pending)
-            (should-not openstack--refresh-requested)
-            (funcall success-fn "data")
-            (should-not openstack--pending)))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (let ((calls 0)
+          (success-fn nil))
+      (setq-local openstack-fetch-function
+                  (lambda (_id success _error)
+                    (setq calls (1+ calls))
+                    (setq success-fn success)))
+      (openstack--refresh)
+      ;; Like a user pressing g while the fetch runs.
+      (openstack--refresh)
+      (should (= calls 1))
+      (should openstack--refresh-requested)
+      (funcall success-fn "data")
+      ;; The pending request triggered a follow-up fetch.
+      (should (= calls 2))
+      (should openstack--pending)
+      (should-not openstack--refresh-requested)
+      (funcall success-fn "data")
+      (should-not openstack--pending))))
 
 (ert-deftest openstack-mode-auto-revert-wiring ()
   "`openstack-mode' hands refreshing to `auto-revert-mode'."
@@ -1281,25 +1196,6 @@ one JSON line."
       (should (string-match-p "^subnets: +subnet-1, subnet-2$"
                               (buffer-string))))))
 
-(ert-deftest openstack-show-fetch-runs-resource-show ()
-  "`openstack-show-fetch' runs `RESOURCE show ID' via the CLI layer."
-  (let ((args-seen nil)
-        (success-seen nil)
-        (error-seen nil))
-    (cl-letf (((symbol-function 'openstack-cli-async-request)
-               (cl-function (lambda (args &key success-fn error-fn)
-                              (setq args-seen args
-                                    success-seen success-fn
-                                    error-seen error-fn)
-                              :handle))))
-      (should (eq (openstack-show-fetch
-                   "volume" "vol-1"
-                   (lambda (_d) nil) (lambda (_e) nil))
-                  :handle))
-      (should (equal args-seen '("volume" "show" "vol-1")))
-      (should (functionp success-seen))
-      (should (functionp error-seen)))))
-
 (ert-deftest openstack-refresh-collection-without-id ()
   "A collection buffer refreshes without a resource ID.
 The fetcher receives nil as the ID; without the
@@ -1354,7 +1250,12 @@ The fetcher receives nil as the ID; without the
                      "id-1"))
       (search-forward "id-2")
       (should (equal (get-text-property (match-beginning 0) 'openstack-id)
-                     "id-2")))))
+                     "id-2"))
+      ;; The last character of a row carries it too.
+      (goto-char (point-min))
+      (goto-char (1- (line-end-position)))
+      (should (equal (get-text-property (point) 'openstack-id) "id-1"))
+      (should (eq (get-text-property (point) 'mouse-face) 'highlight)))))
 
 (ert-deftest openstack-list-render-keeps-buffer-unmodified ()
   "A rendered table stays unmodified, with rows and without them."
@@ -1923,60 +1824,49 @@ A buffer whose renderer writes no section keeps the root alone."
   "A refresh keeps a folded section closed.
 The fold lives in the visibility cache under the ident of the
 section, so a new tree of the same data starts in the same state."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((success-fn nil)
-                (old nil))
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq success-fn success)))
-            (setq-local openstack-render-function
-                        (lambda (id data)
-                          (openstack-render-fields "Image" id data '("name"))))
-            (openstack--refresh)
-            (funcall success-fn (openstack-test--properties-data))
-            (setq old (openstack--section-of-type 'openstack-group
-                                                  "properties"))
-            (goto-char (oref old start))
-            (call-interactively #'magit-section-toggle)
-            (should (oref old hidden))
-            (openstack--refresh)
-            (funcall success-fn
-                     (openstack-test--parse
-                      (concat "{\"name\": \"ubuntu\", "
-                              "\"status\": \"active\", "
-                              "\"properties\": {\"os_hash_algo\": \"sha512\"}}")))
-            (let ((new (openstack--section-of-type 'openstack-group
-                                                   "properties")))
-              (should-not (eq old new))
-              (should (oref new hidden)))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (let ((success-fn nil)
+          (old nil))
+      (setq-local openstack-fetch-function
+                  (lambda (_id success _error)
+                    (setq success-fn success)))
+      (setq-local openstack-render-function
+                  (lambda (id data)
+                    (openstack-render-fields "Image" id data '("name"))))
+      (openstack--refresh)
+      (funcall success-fn (openstack-test--properties-data))
+      (setq old (openstack--section-of-type 'openstack-group
+                                            "properties"))
+      (goto-char (oref old start))
+      (call-interactively #'magit-section-toggle)
+      (should (oref old hidden))
+      (openstack--refresh)
+      (funcall success-fn
+               (openstack-test--parse
+                (concat "{\"name\": \"ubuntu\", "
+                        "\"status\": \"active\", "
+                        "\"properties\": {\"os_hash_algo\": \"sha512\"}}")))
+      (let ((new (openstack--section-of-type 'openstack-group
+                                             "properties")))
+        (should-not (eq old new))
+        (should (oref new hidden))))))
 
 (ert-deftest openstack-mode-refresh-drops-point-with-a-dropped-section ()
   "A section that the new render dropped moves point to the start.
 A marker fallback could land outside the new text, so the record
 gives up instead."
-  (let ((buf (openstack-test--make-resource-buffer)))
-    (unwind-protect
-        (with-current-buffer buf
-          (let ((success-fn nil))
-            (setq-local openstack-fetch-function
-                        (lambda (_id success _error)
-                          (setq success-fn success)))
-            (setq-local openstack-render-function
-                        (lambda (id data)
-                          (openstack-render-fields "Image" id data '("name"))))
-            (openstack--refresh)
-            (funcall success-fn (openstack-test--properties-data))
-            (goto-char (oref (openstack--section-of-type 'openstack-group
-                                                         "properties")
-                             start))
-            (openstack--refresh)
-            (funcall success-fn
-                     (openstack-test--parse "{\"name\": \"ubuntu\"}"))
-            (should (= (point) (point-min)))))
-      (kill-buffer buf))))
+  (openstack-test--with-resource-buffer
+    (openstack-test--with-manual-fetch
+        (lambda (id data) (openstack-render-fields "Image" id data '("name")))
+      (openstack--refresh)
+      (funcall success-fn (openstack-test--properties-data))
+      (goto-char (oref (openstack--section-of-type 'openstack-group
+                                                   "properties")
+                       start))
+      (openstack--refresh)
+      (funcall success-fn
+               (openstack-test--parse "{\"name\": \"ubuntu\"}"))
+      (should (= (point) (point-min))))))
 
 ;;; Status faces, changes and notifications
 
@@ -2638,40 +2528,32 @@ opened buffer in `openstack-test--shown-buffer'."
       (with-current-buffer last
         (should-error (openstack-next-sibling) :type 'user-error)))))
 
-(ert-deftest openstack-next-sibling-needs-the-open-table ()
-  "A walk without its collection buffer names the missing view."
+(ert-deftest openstack-next-sibling-needs-a-view-and-a-parent ()
+  "A walk names the missing view, waits for the parent and keeps to the table."
   (openstack-test--with-sibling-buffers
-      ((buffer (openstack-test--sibling-resource
-                #'openstack-server-mode "srv-1"
-                (openstack-test--server-data "srv-1" "proj-1") nil)))
+      ((unopened (openstack-test--sibling-resource
+                  #'openstack-server-mode "srv-1"
+                  (openstack-test--server-data "srv-1" "proj-1") nil))
+       (waiting (openstack-test--sibling-resource
+                 #'openstack-server-mode "srv-1" nil nil)))
     (openstack-test--with-sibling-stub
-      (with-current-buffer buffer
+      (with-current-buffer unopened
         (let ((error (should-error (openstack-next-sibling)
                                    :type 'user-error)))
           (should (string-match-p
                    "server list of project proj-1"
-                   (error-message-string error))))))))
-
-(ert-deftest openstack-next-sibling-needs-the-parent-id ()
-  "A walk waits for the data that names the parent."
-  (openstack-test--with-sibling-buffers
-      ((buffer (openstack-test--sibling-resource
-                #'openstack-server-mode "srv-1" nil nil)))
-    (openstack-test--with-sibling-stub
-      (with-current-buffer buffer
-        (should-error (openstack-next-sibling) :type 'user-error)))))
-
-(ert-deftest openstack-next-sibling-rejects-a-stranger ()
-  "A resource that the table does not hold has no position."
+                   (error-message-string error)))))
+      (with-current-buffer waiting
+        (should-error (openstack-next-sibling) :type 'user-error))))
   (openstack-test--with-sibling-buffers
       ((table (openstack-test--sibling-table
                #'openstack-server-list-mode '("srv-2" "srv-3")
                '(:type "project" :id "proj-1")))
-       (buffer (openstack-test--sibling-resource
-                #'openstack-server-mode "srv-9"
-                (openstack-test--server-data "srv-9" "proj-1") table)))
+       (stranger (openstack-test--sibling-resource
+                  #'openstack-server-mode "srv-9"
+                  (openstack-test--server-data "srv-9" "proj-1") table)))
     (openstack-test--with-sibling-stub
-      (with-current-buffer buffer
+      (with-current-buffer stranger
         (let ((error (should-error (openstack-next-sibling)
                                    :type 'user-error)))
           (should (string-match-p "srv-9 is not in the"

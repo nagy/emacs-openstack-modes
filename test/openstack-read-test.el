@@ -77,12 +77,16 @@
       (should (equal calls '(("server" "list") ("server" "list")))))))
 
 (ert-deftest openstack-read-choices-labels ()
-  "Named rows label as \"name (id)\", unnamed rows as the ID."
+  "Named rows label as \"name (id)\", unnamed rows as the ID.
+A name-only row, as a Swift container has, labels without a
+duplicate."
   (let ((openstack-resource--list-cache nil))
     (openstack-read-test--with-client calls
       (should (equal (openstack-read-choices "server")
                      '(("web-1 (srv-1)" . "srv-1")
-                       ("srv-2" . "srv-2")))))))
+                       ("srv-2" . "srv-2"))))
+      (should (equal (openstack-read-choices "container")
+                     '(("logs" . "logs") ("backups" . "backups")))))))
 
 (ert-deftest openstack-read-row-value-ignores-case ()
   "The ID and name lookup accepts title case and lower case keys."
@@ -102,13 +106,6 @@ A Swift container has a name and no UUID."
   (let ((row (make-hash-table :test 'equal)))
     (puthash "Name" "" row)
     (should (null (openstack-read--row-id row)))))
-
-(ert-deftest openstack-read-choices-name-only-rows ()
-  "A name-only row labels without a duplicate."
-  (let ((openstack-resource--list-cache nil))
-    (openstack-read-test--with-client calls
-      (should (equal (openstack-read-choices "container")
-                     '(("logs" . "logs") ("backups" . "backups")))))))
 
 (ert-deftest openstack-read-id-completes ()
   "Picking a candidate returns its ID."

@@ -158,7 +158,7 @@ the show minor mode of this file instead of each generated mode."
       (should (equal (car kill-ring) "id-1\nid-2"))
       (should-not (evil-visual-state-p)))))
 
-(ert-deftest openstack-evil-list-copy-ids-copies-selection ()
+(ert-deftest openstack-evil-list-copy-ids-of-a-region ()
   "A region copies the IDs of the rows it touches, one per line."
   (let ((kill-ring nil)
         (kill-ring-yank-pointer nil))
@@ -166,22 +166,14 @@ the show minor mode of this file instead of each generated mode."
       (openstack-list-mode)
       (openstack-evil-test--render
        (openstack-evil-test--rows "id-1" "id-2" "id-3"))
-      (goto-char (point-min))
+      ;; A region on one row copies only its ID.
+      (openstack-evil-list-copy-ids (point-min) (line-end-position))
+      (should (equal (car kill-ring) "id-1"))
+      ;; A region over two rows copies both.
       (let ((start (line-beginning-position)))
         (forward-line 2)
         (openstack-evil-list-copy-ids start (point))
         (should (equal (car kill-ring) "id-1\nid-2"))))))
-
-(ert-deftest openstack-evil-list-copy-ids-copies-one-row ()
-  "A region on one row copies only its ID."
-  (let ((kill-ring nil)
-        (kill-ring-yank-pointer nil))
-    (with-temp-buffer
-      (openstack-list-mode)
-      (openstack-evil-test--render
-       (openstack-evil-test--rows "id-1" "id-2"))
-      (openstack-evil-list-copy-ids (point-min) (line-end-position))
-      (should (equal (car kill-ring) "id-1")))))
 
 (ert-deftest openstack-evil-list-copy-ids-signals-without-id ()
   "A region without an OpenStack row signals a `user-error'."

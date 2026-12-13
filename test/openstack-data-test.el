@@ -46,40 +46,30 @@
 
 ;;; Data entry points
 
-(ert-deftest openstack-data-show-runs-client-show ()
-  "The show call runs the client command of the type."
+(ert-deftest openstack-data-show-runs-the-client-command ()
+  "The show call runs the client command of the definition.
+The type string serves as the command, unless the definition names
+one of its own, and a command of two words runs as two arguments."
   (let ((seen nil))
     (cl-letf (((symbol-function 'openstack-cli-request)
                (lambda (args) (setq seen args) :data)))
       (should (eq (openstack-resource-show "server" "srv-1") :data))
-      (should (equal seen '("server" "show" "srv-1"))))))
+      (should (equal seen '("server" "show" "srv-1")))
+      (let ((openstack-resource-definitions
+             '(("fake" :type "fake" :cli "fake-client"))))
+        (openstack-resource-show "fake" "res-1")
+        (should (equal seen '("fake-client" "show" "res-1"))))
+      (let ((openstack-resource-definitions
+             '(("fake" :type "fake" :cli "security group"))))
+        (should (eq (openstack-resource-show "fake" "res-1") :data))
+        (should (equal seen '("security" "group" "show" "res-1")))))))
 
-(ert-deftest openstack-data-show-honors-cli-override ()
-  "The show call takes the client command from the definition."
-  (let ((seen nil)
-        (openstack-resource-definitions
-         '(("fake" :type "fake" :cli "fake-client"))))
-    (cl-letf (((symbol-function 'openstack-cli-request)
-               (lambda (args) (setq seen args) :data)))
-      (openstack-resource-show "fake" "res-1")
-      (should (equal seen '("fake-client" "show" "res-1"))))))
-
-(ert-deftest openstack-data-show-splits-a-multi-word-command ()
-  "A client command of two words runs as two arguments.
-The `security group' command takes one argument per word."
-  (let ((seen nil)
-        (openstack-resource-definitions
-         '(("fake" :type "fake" :cli "security group"))))
-    (cl-letf (((symbol-function 'openstack-cli-request)
-               (lambda (args) (setq seen args) :data)))
-      (should (eq (openstack-resource-show "fake" "res-1") :data))
-      (should (equal seen '("security" "group" "show" "res-1"))))))
-
-(ert-deftest openstack-data-show-async-calls-async-request ()
-  "The async show call passes both callbacks to the CLI layer."
+(ert-deftest openstack-data-async-calls-pass-the-arguments ()
+  "The async show and list calls pass the arguments and both callbacks."
   (let ((seen nil)
         (success nil)
-        (failure nil))
+        (failure nil)
+        (openstack-container-list-arguments '("--long")))
     (cl-letf (((symbol-function 'openstack-cli-async-request)
                (cl-function (lambda (args &key success-fn error-fn)
                               (setq seen args
@@ -91,6 +81,14 @@ The `security group' command takes one argument per word."
                    (lambda (_data) nil) (lambda (_err) nil))
                   :process))
       (should (equal seen '("server" "show" "srv-1")))
+      (should (functionp success))
+      (should (functionp failure))
+      (should (eq (openstack-resource-list-async
+                   "container"
+                   (lambda (_data) nil) (lambda (_err) nil)
+                   '("--all"))
+                  :process))
+      (should (equal seen '("container" "list" "--long" "--all")))
       (should (functionp success))
       (should (functionp failure)))))
 
@@ -109,27 +107,6 @@ EXTRA follows it."
       (let ((openstack-container-list-arguments nil))
         (openstack-resource-list "container")
         (should (equal seen '("container" "list")))))))
-
-(ert-deftest openstack-data-list-async-calls-async-request ()
-  "The async list call passes the arguments and both callbacks."
-  (let ((seen nil)
-        (success nil)
-        (failure nil)
-        (openstack-container-list-arguments '("--long")))
-    (cl-letf (((symbol-function 'openstack-cli-async-request)
-               (cl-function (lambda (args &key success-fn error-fn)
-                              (setq seen args
-                                    success success-fn
-                                    failure error-fn)
-                              :process))))
-      (should (eq (openstack-resource-list-async
-                   "container"
-                   (lambda (_data) nil) (lambda (_err) nil)
-                   '("--all"))
-                  :process))
-      (should (equal seen '("container" "list" "--long" "--all")))
-      (should (functionp success))
-      (should (functionp failure)))))
 
 (ert-deftest openstack-data-cancel-kills-a-live-process ()
   "Cancelling a live process deletes it and signals nothing."
@@ -270,13 +247,19 @@ The comparison walks the list with a loop; a cdr recursion exhausts
       (openstack-resource-show-cached "server" "srv-1")
       (should (= (length calls) 4)))))
 
-(ert-deftest openstack-resource-fields-reads-the-defcustom ()
-  "The field order comes from the generated defcustom when bound."
+(ert-deftest openstack-resource-fields-read-the-defcustom ()
+  "The field orders come from the generated defcustoms when bound."
   (should (equal (openstack-resource-fields "server")
                  openstack-server-fields))
   (let ((openstack-server-fields '("name")))
     (should (equal (openstack-resource-fields "server") '("name"))))
   (should-error (openstack-resource-fields "nope")
+                :type 'openstack-resource-error)
+  (should (equal (openstack-resource-list-fields "server")
+                 openstack-server-list-fields))
+  (let ((openstack-server-list-fields '("ID")))
+    (should (equal (openstack-resource-list-fields "server") '("ID"))))
+  (should-error (openstack-resource-list-fields "nope")
                 :type 'openstack-resource-error))
 
 (ert-deftest openstack-resource-change-hook-runs ()
@@ -324,15 +307,6 @@ The comparison walks the list with a loop; a cdr recursion exhausts
       (should (equal (plist-get (car events) :id) "srv-1"))
       (should (eq (plist-get (car events) :kind) 'show))
       (should (eq (plist-get (car events) :new) :data)))))
-
-(ert-deftest openstack-resource-list-fields-reads-the-defcustom ()
-  "The list column order comes from the generated defcustom."
-  (should (equal (openstack-resource-list-fields "server")
-                 openstack-server-list-fields))
-  (let ((openstack-server-list-fields '("ID")))
-    (should (equal (openstack-resource-list-fields "server") '("ID"))))
-  (should-error (openstack-resource-list-fields "nope")
-                :type 'openstack-resource-error))
 
 ;;; Field access
 

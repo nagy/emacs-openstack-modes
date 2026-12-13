@@ -274,18 +274,6 @@ The filter reads every field of a row, not just the shown columns."
     (should (string-match-p "\\[0 rows\\]"
                             (openstack-list--mode-line)))))
 
-(ert-deftest openstack-list-render-propertizes-rows ()
-  "Every row carries its resource ID over the whole line."
-  (with-temp-buffer
-    (openstack-list-mode)
-    (openstack-list-test--render
-     (openstack-list-test--rows
-      '(("ID" . "id-1") ("Name" . "web-1") ("Size" . "9"))))
-    (should (equal (get-text-property (point-min) 'openstack-id) "id-1"))
-    (goto-char (1- (line-end-position)))
-    (should (equal (get-text-property (point) 'openstack-id) "id-1"))
-    (should (eq (get-text-property (point) 'mouse-face) 'highlight))))
-
 (ert-deftest openstack-list-render-rows-are-buttons ()
   "A row is one text button that names its resource in the tooltip.
 The mouse face comes from the button type, so the properties of a
@@ -597,22 +585,15 @@ answer."
        (activate-mark)
        ,@body)))
 
-(ert-deftest openstack-list-copy-ids-of-a-region ()
-  "An active region copies every selected row ID, one per line."
-  (openstack-list-test--with-region
-      (openstack-list-test--rows '(("ID" . "id-1") ("Name" . "web-1"))
-                                 '(("ID" . "id-2") ("Name" . "web-2")))
-    (openstack-copy-id)
-    (should (equal (car kill-ring) "id-1\nid-2"))))
-
-(ert-deftest openstack-list-copy-links-of-a-region ()
-  "A prefix argument copies the `openstack:TYPE/ID' form of every row."
-  (openstack-list-test--with-region
-      (openstack-list-test--rows '(("ID" . "id-1"))
-                                 '(("ID" . "id-2")))
-    (openstack-copy-id '(4))
-    (should (equal (car kill-ring)
-                   "openstack:server/id-1\nopenstack:server/id-2"))))
+(ert-deftest openstack-list-copy-of-a-region ()
+  "An active region copies every selected row, as IDs or as links."
+  (dolist (case '((nil . "id-1\nid-2")
+                  (4 . "openstack:server/id-1\nopenstack:server/id-2")))
+    (openstack-list-test--with-region
+        (openstack-list-test--rows '(("ID" . "id-1") ("Name" . "web-1"))
+                                   '(("ID" . "id-2") ("Name" . "web-2")))
+      (openstack-copy-id (car case))
+      (should (equal (car kill-ring) (cdr case))))))
 
 (ert-deftest openstack-list-region-stops-at-its-last-row ()
   "A region that ends at the start of a line keeps that line out."

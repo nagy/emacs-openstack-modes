@@ -180,14 +180,13 @@ Wait for the request to settle, then return the two results."
 
 ;;; Parsing
 
-(ert-deftest openstack-api-split-response-crlf ()
-  "A wire response splits into header block and body."
+(ert-deftest openstack-api-split-response ()
+  "A wire response splits into header block and body.
+The CRLF endings of a real connection and the LF endings of the
+url response buffer both split."
   (should (equal (openstack-api--split-response
                   "HTTP/1.1 200 OK\r\nA: b\r\n\r\nbody")
-                 (cons "HTTP/1.1 200 OK\r\nA: b" "body"))))
-
-(ert-deftest openstack-api-split-response-lf ()
-  "The LF endings of the url response buffer split too."
+                 (cons "HTTP/1.1 200 OK\r\nA: b" "body")))
   (should (equal (openstack-api--split-response "HTTP/1.1 200 OK\nA: b\n\nbody")
                  (cons "HTTP/1.1 200 OK\nA: b" "body"))))
 
