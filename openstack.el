@@ -41,9 +41,8 @@
 ;;   of a server, which reads the plain text of the client.
 ;;
 ;; The optional layers keep their own libraries and stay opt-in:
-;; `openstack-xref' (jump to the resource of an ID), `openstack-url'
-;; (the `openstack:' URL scheme), `ol-openstack' (Org links) and
-;; `openstack-evil' (evil bindings).
+;; `openstack-links' (the `openstack:' URL scheme, Org links and
+;; xref) and `openstack-evil' (evil bindings).
 ;;
 ;;   (use-package openstack
 ;;     :config

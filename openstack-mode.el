@@ -625,7 +625,7 @@ and falls back to the error message of the condition."
 ID is a string; the URL is built from
 `openstack-web-base-url', `openstack-id-prefix', ID and
 `openstack-url-suffix'.  The Org link export and the
-`openstack:' URL handler of `openstack-url.el' call this
+`openstack:' URL handler of `openstack-links.el' call this
 function, so every consumer builds the same URL."
   (declare (side-effect-free t))
   (format "%s/%s/%s%s"
@@ -755,7 +755,7 @@ those of the UUID under point."
 (defconst openstack--link-regexp "\\`openstack:/*"
   "Regexp that matches the scheme of an `openstack:TYPE/ID' link.
 The pattern repeats the scheme of `openstack-url-regexp', because
-the optional URL layer requires this file and must not be a load
+the optional links layer requires this file and must not be a load
 dependency of it.")
 
 (defconst openstack--url-regexp "\\(?:openstack:\\|https?://\\)[^] \t\n\"'<>()[|]+"

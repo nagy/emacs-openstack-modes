@@ -69,11 +69,6 @@
               inputs.emacs-list-mode.packages.${system}.default
             ];
 
-            # The entry library is openstack.el, so package-lint derives the
-            # shorter `openstack-' prefix from it.  The Org link library uses
-            # `ol-openstack-' as well.
-            lint.prefixes = [ "\\\\`ol-openstack-" ];
-
             # package-lint assumes online ELPA, so the one real dependency
             # needs a stub entry.  The stub rides `package-initialize', which
             # rebuilds its package state on every call.

@@ -19,7 +19,7 @@ New here? Start with [[*Quick start][Quick start]].
 - Follow references between resources, climb to a parent, and walk between siblings.
 - Fold sections in a show buffer, inspect or export the raw JSON, and bookmark views.
 - Track status changes with faces, change highlighting, polling, and optional notifications.
-- Use the optional =openstack-xref=, =openstack-url=, =ol-openstack=, and =openstack-evil= integrations.
+- Use the optional =openstack-links= and =openstack-evil= integrations.
 
 * Requirements
 
@@ -70,7 +70,7 @@ nix build
 
 =(require 'openstack)= loads the data layer, the base modes and their ID prompts, the console view, and every resource type.
 =openstack-mode= remains a valid feature for loading only the base mode and the data layer, without resource types.
-The optional layers keep their own libraries: =openstack-xref=, =openstack-url=, =ol-openstack=, and =openstack-evil=.
+The optional layers keep their own libraries: =openstack-links= and =openstack-evil=.
 =M-x openstack-mode= puts the current buffer into the base mode.
 
 * Quick start
@@ -462,25 +462,22 @@ For example, =openstack-server-fields= controls the leading fields of a server a
 
 ** xref, URLs, and completion
 
-The xref backend makes =M-.= open the resource whose ID sits at point in any buffer, such as a log line, a mail, an Org document, or a rendered field.
-It reads a collection row object or the =openstack-id= text property first and a UUID under point second.
-Enable it with:
+The optional =openstack-links= module carries the xref backend, the =openstack:= URL scheme, and the =openstack:= Org link type over one link grammar.
+The installed autoloads register the xref backend and the URL handler before the module loads, so =M-.= and =openstack:= URLs work without an explicit require.
+From a checkout that does not install the autoloads, load the module directly:
 
 #+begin_src elisp
-(require 'openstack-xref)
+(require 'openstack-links)
 #+end_src
 
+The xref backend makes =M-.= open the resource whose ID sits at point in any buffer, such as a log line, a mail, an Org document, or a rendered field.
+It reads a collection row object or the =openstack-id= text property first and a UUID under point second.
 The =M-?= prompt completes cached IDs.
 The same rule defines the =openstack-id= thing, so other packages can call =(thing-at-point 'openstack-id)= and =bounds-of-thing-at-point=.
 Show buffers also answer the =uuid= thing from the property, so a column truncated to the window width still yields the full ID.
 
 The =openstack:= URL scheme opens a resource from mail, logs, =goto-address-mode=, and other buffers.
 A URL is =openstack:TYPE/ID= or =openstack:ID=.
-Enable it with:
-
-#+begin_src elisp
-(require 'openstack-url)
-#+end_src
 
 =imenu= indexes fields in a show buffer and rows in a list buffer, so =M-x imenu= or =consult-imenu= jumps directly to one.
 The ID prompt annotates candidates with =openstack-read-annotation-fields= and announces the =openstack-TYPE= completion category, so =completion-category-overrides= can treat each resource kind separately.
@@ -505,11 +502,11 @@ The =openstack:= Org link type names a resource type and ID:
 Following a link opens the resource's show buffer.
 =C-c l= in a display buffer stores a link back to that resource, using the resource name as the description.
 Org export renders the link as its Horizon URL.
-Enable the link type with:
+The optional =openstack-links= module registers the link type; enable it in your init file with:
 
 #+begin_src elisp
 (with-eval-after-load 'org
-  (require 'ol-openstack))
+  (require 'openstack-links))
 #+end_src
 
 The export takes the dashboard path from the mode's =openstack-id-prefix= and =openstack-url-suffix=, so the link code has no second copy of those settings.
@@ -818,17 +815,15 @@ The JSON view does the same.
 | =LICENSE=                | AGPLv3                                                                           |
 | =flake.lock=             | Pinned flake inputs                                                              |
 | =flake.nix=              | Nix flake on the house Emacs part: melpaBuild, ERT, lint, and treefmt            |
-| =ol-openstack.el=        | Org link type =openstack:= for resources                                         |
 | =openstack-api.el=       | REST layer: asynchronous request, timeout, cancellation, and JSON                |
 | =openstack-cli.el=       | CLI layer: sync/async access to =openstack-program=                              |
 | =openstack-console.el=   | Console log view of a server, over the text path                                 |
 | =openstack-data.el=      | Data layer: registry, sync and async show/list, cache, and lookups               |
 | =openstack-error.el=     | Package-wide parent condition =openstack-error=                                  |
 | =openstack-evil.el=      | Optional Evil bindings for show and list buffers                                 |
+| =openstack-links.el=     | Optional URL, Org, and xref adapters for resource links                          |
 | =openstack-mode.el=      | Display layer: base modes, ID prompts, renderers, and resource macro            |
 | =openstack-resources.el= | Resource types, one macro call each                                              |
-| =openstack-url.el=       | =openstack:= URL scheme for =browse-url=                                         |
-| =openstack-xref.el=      | xref backend: =M-.= on a resource ID                                             |
 | =openstack.el=           | Entry library: data layer, base mode, cache, console, and resource types         |
 
 * Building

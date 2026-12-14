@@ -44,8 +44,7 @@ tests do.
   faces. The console log is the only raw-text renderer and opts out with
   `openstack-render-manages-buffer` nil.
 - `openstack.el` is the entry library and the package name. The optional layers
-  (`openstack-xref`, `openstack-url`, `ol-openstack`, `openstack-evil`) stay out
-  of it.
+  (`openstack-links`, `openstack-evil`) stay out of it.
 - A resource type is one `openstack-define-resource` form in
   `openstack-resources.el`. Do not hand-write a mode, a display command, a
   fetcher or a field defcustom that the macro can write. When the macro lacks a
