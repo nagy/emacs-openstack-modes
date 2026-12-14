@@ -34,7 +34,8 @@
 ;;
 ;; The backend recognizes two kinds of identifier:
 ;;
-;;   - the `openstack-id' text property of a rendered field or row
+;;   - a collection row object or the `openstack-id' text property
+;;     of a rendered field
 ;;   - a UUID under point, which needs no fontification
 ;;
 ;; Both come through the `openstack-id' thing that `openstack-mode'
@@ -90,17 +91,18 @@
 
 (defun openstack-xref-identifier-at-point ()
   "Return the OpenStack resource ID at point, or nil.
-Ask the `openstack-id' thing, which prefers the `openstack-id'
-text property of a rendered field or list row and falls back to a
-UUID under point."
+Ask the `openstack-id' thing, which prefers a collection row
+object or the `openstack-id' text property of a rendered field and
+falls back to a UUID under point."
   (declare (side-effect-free t))
   (thing-at-point 'openstack-id t))
 
 ;;;###autoload
 (defun openstack-xref-backend ()
   "Return the OpenStack xref backend when point holds a resource ID.
-An `openstack-id' text property claims the identifier at once; a
-bare UUID claims it only when `openstack-read-type-of-id' finds
+A collection row object or an `openstack-id' text property claims
+the identifier at once; a bare UUID claims it only when
+`openstack-read-type-of-id' finds
 its type, so another backend still handles a foreign UUID.  When
 `xref-find-definitions' asks and the cache does not hold the ID,
 the probe says how to teach it.
@@ -112,7 +114,7 @@ exist: a hook entry without a definition signals
 buffer.  The stub loads this library on the first xref request."
   (let ((id (openstack-xref-identifier-at-point)))
     (when id
-      (cond ((get-char-property (point) 'openstack-id) 'openstack)
+      (cond ((openstack--id-property-at-point) 'openstack)
             ((openstack-read-type-of-id id) 'openstack)
             ;; A probe stays quiet for a foreign UUID, because every
             ;; buffer runs it.  The user who asks for a definition

@@ -101,7 +101,7 @@ buffer, such as paste on p and change on c.  The `dired-jump' and
     ("<mouse-2>" . openstack-mouse-display-at-point)
     ("q" . quit-window)
     ("gr" . revert-buffer)
-    ("S" . tabulated-list-sort)
+    ("S" . list-mode-sort)
     ("%" . openstack-list-narrow)
     ("W" . openstack-list-widen)
     ("c" . openstack-copy-id)
@@ -135,7 +135,11 @@ Do not enable this mode directly: enable `openstack-evil-mode'."
   "Install the evil bindings of list buffers.
 Do not enable this mode directly: enable `openstack-evil-mode'."
   :group 'openstack
-  :lighter nil)
+  :lighter nil
+  (when (and openstack-evil-list-mode
+             (fboundp 'list-mode-evil-mode)
+             (bound-and-true-p list-mode-evil-mode))
+    (list-mode-evil-mode -1)))
 
 (defun openstack-evil--bind (state mode keys)
   "Bind STATE's evil keys for MODE from the KEYS list.
@@ -184,18 +188,17 @@ KEYS is a list of key descriptions and commands."
 
 (defun openstack-evil--ids-between (start end)
   "Return the row IDs of the OpenStack list rows between START and END.
-A row carries its ID in the `openstack-id' text property of the
-whole line, so a selection that touches any column still names the
-resource."
+A row object carries the ID on the whole line, so a selection that
+touches any column still names the resource."
   (let ((ids nil))
     (save-excursion
       (goto-char start)
       (while (and (not (eobp))
                   (< (line-beginning-position) end))
-        (let ((id (get-text-property (line-beginning-position)
-                                     'openstack-id)))
-          (when id
-            (push id ids)))
+        (let ((row (get-text-property (line-beginning-position)
+                                      'list-mode-row)))
+          (when (openstack-list-row-p row)
+            (push (openstack-list-row-id row) ids)))
         (forward-line 1)))
     (nreverse ids)))
 
@@ -226,6 +229,12 @@ reaches beyond the last row still stops at its last ID."
   "Enable the evil bindings in an OpenStack buffer.
 Leave buffers of other modes alone."
   (cond ((derived-mode-p 'openstack-list-mode)
+         ;; The generic list-mode evil layer binds its own row keys;
+         ;; the OpenStack layer owns the list keys while this global
+         ;; mode is enabled.
+         (when (and (fboundp 'list-mode-evil-mode)
+                    (bound-and-true-p list-mode-evil-mode))
+           (list-mode-evil-mode -1))
          (openstack-evil-list-mode 1))
         ((derived-mode-p 'openstack-mode)
          (openstack-evil-show-mode 1))))

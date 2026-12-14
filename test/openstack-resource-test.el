@@ -937,6 +937,7 @@ command does, answers too."
     (with-temp-buffer
       (funcall list-mode)
       (should (derived-mode-p 'openstack-list-mode))
+      (should (derived-mode-p 'list-mode))
       (should (derived-mode-p 'tabulated-list-mode))
       (should openstack-collection)
       (should openstack-render-manages-buffer)
@@ -1026,7 +1027,8 @@ defcustom, and a call without a prefix drops them again."
         (dolist (row (plist-get fixture :list-rows))
           (should (string-match-p row text)))
         ;; The first row is the row at point, with its resource ID.
-        (should (equal (tabulated-list-get-id)
+        (goto-char (point-min))
+        (should (equal (openstack-list--id-at-point)
                        (plist-get fixture :list-first-id)))))))
 
 (openstack-resource-test--def-type-tests list-render-empty

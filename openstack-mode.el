@@ -85,17 +85,18 @@
 ;;   openstack-pop           - pop back to the origin buffer
 ;;
 ;; A command that acts on one resource reads the target at point:
-;; the `openstack-id' text property wins, then the identity of the
-;; display buffer, then a URL at point.  One command therefore serves
-;; a detail buffer, a row of a collection table and a link in any
-;; buffer.
+;; the collection row object or the `openstack-id' text property
+;; wins, then the identity of the display buffer, then a URL at
+;; point.  One command therefore serves a detail buffer, a row of a
+;; collection table and a link in any buffer.
 ;;
 ;; The file registers the `openstack-id' thing with `thingatpt', so
 ;; `(thing-at-point \='openstack-id)' yields the ID at point in any
-;; buffer: the `openstack-id' text property of a rendered field or
-;; list row first, then a UUID under point.  Display buffers also
-;; provide the `uuid' thing from that property, because a narrow
-;; table truncates the ID text but keeps the full ID in the property.
+;; buffer: the collection row object or the `openstack-id' property
+;; of a rendered field first, then a UUID under point.  Display
+;; buffers also provide the `uuid' thing from that property, because
+;; a narrow table truncates the ID text but keeps the full ID in the
+;; property.
 ;;
 ;; The display buffer name is built from `openstack-buffer-name'
 ;; and the resource ID, so each resource has its own buffer;
@@ -111,9 +112,9 @@
 ;;
 ;;   `openstack-list-mode' is the parent of the collection buffers
 ;;   (servers, volumes, images, networks, projects, containers).  It
-;;   derives from `tabulated-list-mode', so a table comes with a
-;;   clickable column header, per-column sorting, column resizing and
-;;   point keeping across refreshes.
+;;   derives from `list-mode', so a table comes with row objects,
+;;   clickable column headers, per-column sorting, column resizing,
+;;   child expansion and point keeping across refreshes.
 ;;
 ;; The buffer ladder has two directions.  `openstack-go-to-parent'
 ;; climbs one level: a resource buffer opens the collection of its
@@ -142,7 +143,7 @@
 (require 'js)
 (require 'json)
 (require 'magit-section)
-(require 'tabulated-list)
+(require 'list-mode)
 (require 'thingatpt)
 (require 'openstack-data)
 
@@ -528,27 +529,28 @@ desktop notifications.")
   "Function that shows the last fetch error in the current buffer.
 It receives the error condition, or nil to clear the display.
 The default writes the header line; `openstack-list-mode' replaces
-it, because the tabulated list modes use the header line for the
-column labels and report the error in the mode line instead.")
+it, because the list modes use the header line for the column
+labels and report the error in the mode line instead.")
 
 ;; Declared here because `openstack--refresh' drops the table and the
 ;; expansion code that owns it lives in the collection section.
 (defvar openstack-list--child-answers)
+(defvar openstack-list--children-dropped)
 
 (defvar-local openstack-render-manages-buffer nil
   "Non-nil when `openstack-render-function' prints the whole buffer.
-A tabulated list renderer erases the buffer and restores point by
-row identity itself, so `openstack--refresh-done' must not erase
-before the call nor move point after it.")
+A list-mode renderer prints the buffer and keeps point by row
+identity itself, so `openstack--refresh-done' must not erase before
+the call nor move point after it.")
 
 (defvar-local openstack-collection nil
   "Non-nil when the buffer displays a collection of resources.
 Collections (e.g. a server list) have no single resource ID:
 `openstack--id' stays nil, and `openstack-fetch-function' receives
 nil as the ID.  The commands that act on one resource read the row
-of the table through the `openstack-id' property, so they apply
-here as well.  Deliberately not `permanent-local': a mode switch
-back to a single-resource view must clear it.")
+object or its `openstack-id' property, so they apply here as well.
+Deliberately not `permanent-local': a mode switch back to a
+single-resource view must clear it.")
 
 (defvar openstack-mode-map
   (let ((map (make-sparse-keymap)))
@@ -669,44 +671,78 @@ record of an older bookmark without a mode opens the base mode."
 
 ;;; Identifier
 
+(cl-defstruct (openstack-list-row (:include list-row)
+                                  (:constructor openstack-list-row-create))
+  "Row of an OpenStack collection table.
+TYPE is the resource type string, ID the resource ID or the
+container name, DATA the parsed hash table of the row, and
+PARENT-ID names the parent of a child row."
+  type id data parent-id)
+
+(cl-defstruct (openstack-list-message-row
+               (:include list-row)
+               (:constructor openstack-list-message-row-create))
+  "Row that shows the placeholder or filter message TEXT."
+  text)
+
+(defun openstack-list--list-row-at-point ()
+  "Return the OpenStack row at point, or nil.
+A loading placeholder resolves to the parent row that owns it; a
+message row answers nil because it names no resource."
+  (when (and (derived-mode-p 'openstack-list-mode)
+             (fboundp 'list-mode-row-at-point))
+    (let* ((row (list-mode-row-at-point))
+           (row (if (list-row-placeholder-p row)
+                    (list-mode-parent-row-at-point)
+                  row)))
+      (and (openstack-list-row-p row) row))))
+
 (defun openstack--id-property-at-point ()
-  "Return the `openstack-id' text property at point, or nil."
+  "Return the OpenStack resource ID at point, or nil.
+Read the row object of a collection first, then the `openstack-id'
+text property of a rendered field or row."
   (declare (side-effect-free t))
-  (get-char-property (point) 'openstack-id))
+  (or (when-let* ((row (openstack-list--list-row-at-point)))
+        (openstack-list-row-id row))
+      (get-char-property (point) 'openstack-id)))
 
 (defun openstack-id-thing ()
   "Return the OpenStack resource ID at point, or nil.
-Read the `openstack-id' text property of a rendered field or list
-row first, then a UUID under point.  This function gives the
-value of the `openstack-id' THING, so other packages read an ID
-with (thing-at-point \='openstack-id)."
+Read the row object or the `openstack-id' text property first,
+then a UUID under point.  This function gives the value of the
+`openstack-id' THING, so other packages can read an ID through
+`thing-at-point'."
   (declare (side-effect-free t))
   (or (openstack--id-property-at-point)
       (thing-at-point 'uuid t)))
 
 (defun openstack-id-bounds ()
   "Return the bounds of the OpenStack resource ID at point, or nil.
-The bounds span the text that carries the `openstack-id' text
-property, which is a whole list row or an ID field line.  Without
-the property the bounds are those of the UUID under point."
+The bounds span the list row or the text that carries the
+`openstack-id' text property.  Without either the bounds are
+those of the UUID under point."
   (declare (side-effect-free t))
-  (if-let* ((id (openstack--id-property-at-point)))
-      (let ((start (if (and (> (point) (point-min))
+  (cond
+   ((openstack-list--list-row-at-point)
+    (cons (line-beginning-position) (line-end-position)))
+   ((let ((id (get-char-property (point) 'openstack-id)))
+      (when id
+        (let ((start (if (and (> (point) (point-min))
+                              (equal id (get-char-property
+                                         (1- (point)) 'openstack-id)))
+                         (or (previous-single-property-change
+                              (point) 'openstack-id nil (point-min))
+                             (point-min))
+                       (point)))
+              (end (if (and (< (point) (point-max))
                             (equal id (get-char-property
-                                       (1- (point)) 'openstack-id)))
-                       (or (previous-single-property-change
-                            (point) 'openstack-id nil (point-min))
-                           (point-min))
-                     (point)))
-            (end (if (and (< (point) (point-max))
-                          (equal id (get-char-property
-                                     (1+ (point)) 'openstack-id)))
-                     (or (next-single-property-change
-                          (point) 'openstack-id nil (point-max))
-                         (point-max))
-                   (1+ (point)))))
-        (cons start end))
-    (bounds-of-thing-at-point 'uuid)))
+                                       (1+ (point)) 'openstack-id)))
+                       (or (next-single-property-change
+                            (point) 'openstack-id nil (point-max))
+                           (point-max))
+                     (1+ (point)))))
+          (cons start end)))))
+   (t (bounds-of-thing-at-point 'uuid))))
 
 (put 'openstack-id 'thing-at-point #'openstack-id-thing)
 (put 'openstack-id 'bounds-of-thing-at-point #'openstack-id-bounds)
@@ -843,17 +879,20 @@ a log line.  Return nil when point stands outside the URL."
         found))))
 
 (defun openstack--property-object ()
-  "Return (TYPE ID property) from the text properties at point, or nil.
-A collection buffer reads the row from the beginning of the line,
-so the whole row acts as one target."
-  (let* ((line (and openstack-collection (line-beginning-position)))
-         (id (or (openstack--id-property-at-point)
-                 (and line (get-text-property line 'openstack-id)))))
-    (when id
-      (list (or (get-char-property (point) 'openstack-ref-type)
-                (and line (get-text-property line 'openstack-ref-type)))
-            id
-            'property))))
+  "Return (TYPE ID property) from the row or text properties at point.
+A collection row carries its type and ID on the row object."
+  (if-let* ((row (openstack-list--list-row-at-point)))
+      (list (openstack-list-row-type row)
+            (openstack-list-row-id row)
+            'property)
+    (let* ((line (and openstack-collection (line-beginning-position)))
+           (id (or (openstack--id-property-at-point)
+                   (and line (get-text-property line 'openstack-id)))))
+      (when id
+        (list (or (get-char-property (point) 'openstack-ref-type)
+                  (and line (get-text-property line 'openstack-ref-type)))
+              id
+              'property)))))
 
 (defun openstack--point-object ()
   "Return (TYPE ID SOURCE) of the OpenStack resource at point, or nil.
@@ -875,16 +914,19 @@ display buffer serves next."
 
 (defun openstack--object-parent (type)
   "Return the parent ID of the resource of TYPE at point, or nil.
-A child row of a collection table carries its parent in the
-`openstack-ref-parent' property.  A row of a scoped table sits
-below the parent of the table, so the scope names the parent when
-it holds the parent type of TYPE."
+A child row of a collection table carries its parent in its row
+object.  A row of a scoped table sits below the parent of the
+table, so the scope names the parent when it holds the parent type
+of TYPE."
   (declare (side-effect-free t))
-  (or (get-char-property (point) 'openstack-ref-parent)
+  (or (when-let* ((row (openstack-list--list-row-at-point)))
+        (openstack-list-row-parent-id row))
+      (get-char-property (point) 'openstack-ref-parent)
       (and openstack-collection
            (get-text-property (line-beginning-position)
                               'openstack-ref-parent))
       (and openstack-collection
+           type
            (let ((scope openstack-list--scope))
              (and scope
                   (equal (plist-get scope :type)
@@ -1113,6 +1155,15 @@ bound of `openstack-refresh-interval'."
       (min openstack-refresh-fast-interval openstack-refresh-interval)
     openstack-refresh-interval))
 
+(defun openstack-list--cancel-children ()
+  "Cancel the in-flight child fetches of the current collection buffer."
+  (when (hash-table-p openstack-list--child-answers)
+    (maphash (lambda (_key state)
+               (when-let* ((process (plist-get state :process)))
+                 (when (processp process)
+                   (delete-process process))))
+             openstack-list--child-answers)))
+
 (defun openstack--refresh ()
   "Fetch fresh data for the current buffer and render it.
 Runs `openstack-fetch-function' with the resource ID and the two
@@ -1127,8 +1178,18 @@ when the fetcher returns a process object, it is remembered so
 `openstack--kill-pending' can cancel it."
   (when openstack-collection
     ;; A refresh reads the cloud again, so the child rows of an
-    ;; expanded row go as well.
-    (setq openstack-list--child-answers nil))
+    ;; expanded row go as well.  Remember an expanded table so an
+    ;; equal top-level answer still rebuilds the rows and fetches them.
+    (when (or (and (hash-table-p openstack-list--child-answers)
+                   (> (hash-table-count openstack-list--child-answers) 0))
+              (and (derived-mode-p 'openstack-list-mode)
+                   (cl-some (lambda (row)
+                              (and (openstack-list-row-p row)
+                                   (list-row-expanded row)))
+                            list-mode-rows)))
+      (setq-local openstack-list--children-dropped t))
+    (openstack-list--cancel-children)
+    (setq-local openstack-list--child-answers nil))
   (cond
    ((and (null openstack--id) (not openstack-collection)) nil)
    (openstack--pending
@@ -1401,45 +1462,57 @@ ran."
               openstack--last-fetch-time (float-time)
               openstack--last-error err)
         (funcall openstack-error-display-function err)
-        (unless (or err
-                    (and openstack--rendered
-                         (openstack--data-equal-p data openstack--last-data)))
-          (let* ((previous (and openstack--rendered openstack--last-data))
-                 (openstack--previous-data previous)
-                 (openstack--previous-index
-                  (and (listp previous) (openstack--row-index previous))))
-            (setq openstack--last-data data
-                  openstack--rendered t)
-            (if openstack-render-manages-buffer
-                ;; The renderer prints the buffer itself and keeps the
-                ;; position by row identity: no erase, no point move.
-                (funcall openstack-render-function id data)
-              (let* ((record (openstack--point-record))
-                     (windows (openstack--window-records))
-                     (window (get-buffer-window buf 0))
-                     (start (and (window-live-p window)
-                                 (window-start window))))
-                (let ((inhibit-read-only t))
-                  (erase-buffer)
-                  ;; The renderer builds a new tree: the old one points
-                  ;; into text that no longer exists.
-                  (setq magit-root-section nil)
-                  (funcall openstack-render-function id data))
-                ;; Showing the root applies the folds that the visibility
-                ;; cache restored while the renderer created sections.
-                ;; The bind keeps that walk itself out of the cache.
-                (when magit-root-section
-                  (let ((magit-section-cache-visibility nil))
-                    (magit-section-show magit-root-section)))
-                (openstack--restore-point record)
-                (openstack--restore-window-points windows)
-                (when (window-live-p window)
-                  (set-window-start window (min start (point-max))))))
-            (openstack--notify-state-changes data openstack--previous-data)
-            ;; Rendering changed the text, not the user's file: a
-            ;; read-only display buffer stays unmodified.
-            (set-buffer-modified-p nil)
-            (openstack-json--redraw buf)))
+        (let* ((dropped (and openstack-collection
+                             openstack-list--children-dropped))
+               (same (and openstack--rendered
+                          (openstack--data-equal-p data openstack--last-data))))
+          (setq-local openstack-list--children-dropped nil)
+          (cond
+           (err
+            (when (and dropped openstack--rendered
+                       openstack-render-manages-buffer)
+              (let ((openstack--previous-data openstack--last-data)
+                    (openstack--previous-index
+                     (and (listp openstack--last-data)
+                          (openstack--row-index openstack--last-data))))
+                (funcall openstack-render-function id openstack--last-data))))
+           ((or (not same) dropped)
+            (let* ((previous (and openstack--rendered openstack--last-data))
+                   (openstack--previous-data previous)
+                   (openstack--previous-index
+                    (and (listp previous) (openstack--row-index previous))))
+              (setq openstack--last-data data
+                    openstack--rendered t)
+              (if openstack-render-manages-buffer
+                  ;; The renderer prints the buffer itself and keeps the
+                  ;; position by row identity: no erase, no point move.
+                  (funcall openstack-render-function id data)
+                (let* ((record (openstack--point-record))
+                       (windows (openstack--window-records))
+                       (window (get-buffer-window buf 0))
+                       (start (and (window-live-p window)
+                                   (window-start window))))
+                  (let ((inhibit-read-only t))
+                    (erase-buffer)
+                    ;; The renderer builds a new tree: the old one points
+                    ;; into text that no longer exists.
+                    (setq magit-root-section nil)
+                    (funcall openstack-render-function id data))
+                  ;; Showing the root applies the folds that the visibility
+                  ;; cache restored while the renderer created sections.
+                  ;; The bind keeps that walk itself out of the cache.
+                  (when magit-root-section
+                    (let ((magit-section-cache-visibility nil))
+                      (magit-section-show magit-root-section)))
+                  (openstack--restore-point record)
+                  (openstack--restore-window-points windows)
+                  (when (window-live-p window)
+                    (set-window-start window (min start (point-max))))))
+              (openstack--notify-state-changes data openstack--previous-data)
+              ;; Rendering changed the text, not the user's file: a
+              ;; read-only display buffer stays unmodified.
+              (set-buffer-modified-p nil)
+              (openstack-json--redraw buf)))))
         (when openstack--refresh-requested
           (setq openstack--refresh-requested nil)
           (openstack--refresh))))))
@@ -1468,6 +1541,7 @@ buffer, or a new fetcher superseding the old one, must not leave
 the fetcher's process running."
   (when (processp openstack--pending)
     (delete-process openstack--pending))
+  (openstack-list--cancel-children)
   (setq openstack--pending nil
         openstack--fetch-marker nil))
 (put 'openstack--kill-pending 'permanent-local-hook t)
@@ -1509,10 +1583,11 @@ and keeps it up to date in MODE; this command pops it into a window."
 ;;;###autoload
 (defun openstack-copy-id (&optional link)
   "Copy the ID of the OpenStack resource at point to the kill ring.
-Point names the resource through the `openstack-id' text property,
-the identity of the display buffer, or an `openstack:TYPE/ID' link
-or dashboard URL, so the command serves a detail buffer, a row of a
-collection table and a link in any buffer.  With LINK, copy the
+Point names the resource through a collection row object or the
+`openstack-id' text property, the identity of the display buffer,
+or an `openstack:TYPE/ID' link or dashboard URL, so the command
+serves a detail buffer, a row of a collection table and a link in
+any buffer.  With LINK, copy the
 `openstack:TYPE/ID' form that the Org link type and the
 `openstack:' URL scheme read instead.
 
@@ -1548,10 +1623,11 @@ row, one per line, in row order."
 ;;;###autoload
 (defun openstack-open-web ()
   "Open the dashboard page of the OpenStack resource at point.
-Point names the resource through the `openstack-id' text property,
-the identity of the display buffer, or an `openstack:TYPE/ID' link
-or dashboard URL, so the command serves a detail buffer, a row of a
-collection table and a link in any buffer.  A reference opens the
+Point names the resource through a collection row object or the
+`openstack-id' text property, the identity of the display buffer,
+or an `openstack:TYPE/ID' link or dashboard URL, so the command
+serves a detail buffer, a row of a collection table and a link in
+any buffer.  A reference opens the
 page of its own resource type, so the subnets of a network reach
 the subnet page.
 
@@ -1591,13 +1667,14 @@ every selected row."
 ;;;###autoload
 (defun openstack-display-at-point ()
   "Display the OpenStack resource at point.
-Point names the resource through the `openstack-id' text property,
-the identity of the display buffer, or an `openstack:TYPE/ID' link
-or dashboard URL, so the command opens a resource from a detail
-buffer, from a row of a collection table and from a link in any
-buffer.  The renderers attach the property to the ID field line, to
-the IDs of a `openstack-reference-fields' field and to the rows of
-collection buffers.  A reference carries its resource type in the
+Point names the resource through a collection row object or the
+`openstack-id' text property, the identity of the display buffer,
+or an `openstack:TYPE/ID' link or dashboard URL, so the command
+opens a resource from a detail buffer, from a row of a collection
+table and from a link in any buffer.  The renderers attach the
+property to the ID field line and to the IDs of a
+`openstack-reference-fields' field, and collection rows carry their
+type and ID on the row object.  A reference carries its resource type in the
 `openstack-ref-type' property: when `openstack-resource-types'
 holds a display command for that type, this command runs it, so
 a subnet opens in a subnet buffer.  Every other target opens with
@@ -2213,8 +2290,7 @@ its keys repeat across records."
 
 ;; The table renderer and the collection base mode live further down
 ;; in this file, after the base mode: `openstack-list-mode' derives
-;; from `tabulated-list-mode' and calls
-;; `openstack--init-display-buffer'.
+;; from `list-mode' and calls `openstack--init-display-buffer'.
 
 ;;; Major mode
 
@@ -2240,9 +2316,10 @@ over the parent's own `revert-buffer-function'."
   (openstack--detach-directory)
   (setq-local revert-buffer-function #'openstack--revert-buffer)
   (setq-local buffer-stale-function #'openstack--buffer-stale-p)
-  ;; A narrow table truncates the ID text but keeps the full ID in
-  ;; the `openstack-id' property, so the `uuid' thing reads the
-  ;; property here.  The thing itself already serves `openstack-id'.
+  ;; A narrow table truncates the ID text but keeps the full ID on
+  ;; the row object and in the `openstack-id' property, so the
+  ;; `uuid' thing reads it here.  The thing itself already serves
+  ;; `openstack-id'.
   (setq-local thing-at-point-provider-alist
               (cons '(uuid . openstack-id-thing)
                     thing-at-point-provider-alist))
@@ -2322,17 +2399,17 @@ the buffer updates when `openstack-fetch-function' delivers data."
 
 (defcustom openstack-list-min-column-width 6
   "Narrowest width of a table column, in characters.
-`openstack-list-render' shrinks the widest columns first when the
-table does not fit the window, and stops at this width or at the
-width of the column label, whichever is wider, so every column
-keeps a readable part of its value and its whole name."
+`list-mode' shrinks the widest columns first when the table does
+not fit the window, and stops at this width or at the width of the
+column label, whichever is wider, so every column keeps a readable
+part of its value and its whole name."
   :type 'natnum
   :group 'openstack-list)
 
 (defcustom openstack-list-expand-indent 2
   "Indentation of a child row of a table, in characters.
 An expanded row shows the rows of the resource types that name the
-type of the table as their parent.  The base mode indents the first
+type of the table as their parent.  The table indents the first
 cell of a child row by this many spaces, so a reader sees the
 relation."
   :type 'natnum
@@ -2364,6 +2441,36 @@ plist with these keys:
 `openstack-go-to-parent' opens the parent resource from this
 plist, and `openstack-list-fetch' appends the arguments, so `gr'
 and the automatic refresh keep the scope.")
+
+(defvar-local openstack-list--noun "rows"
+  "Plural resource name of the current list, used in the mode line.
+A derived mode sets it, for example to \"servers\".")
+
+(defvar-local openstack-list--count 0
+  "Number of top-level rows shown in the table of the current buffer.")
+
+(defvar-local openstack-list--fields nil
+  "List column order of the current table.")
+
+(defvar-local openstack-list--display-rows nil
+  "Top-level raw rows that the current table displays.")
+
+(defvar-local openstack-list--column-layout nil
+  "Column layout of the current table, used to detect field changes.")
+
+(defvar-local openstack-list--bookmark-sort nil
+  "Sort key restored by a bookmark before the first render.")
+
+(defvar-local openstack-list--child-answers nil
+  "Hash table of child answers of the current collection buffer.
+The key is a cons of the parent row key and the child resource type,
+the value a plist with `:state', `:rows', `:error', `:process' and
+`:token'.  A refresh cancels and drops the table.")
+(put 'openstack-list--child-answers 'permanent-local t)
+
+(defvar-local openstack-list--children-dropped nil
+  "Non-nil when the last refresh dropped an expanded table's children.")
+(put 'openstack-list--children-dropped 'permanent-local t)
 
 (defun openstack-list-fetch (resource _id success-fn error-fn &optional args)
   "Fetch all resources of RESOURCE type for a collection buffer.
@@ -2429,7 +2536,7 @@ resource bookmark does not apply."
       (openstack-list-type . ,type)
       (openstack-list-scope . ,openstack-list--scope)
       (openstack-list-prefix-arguments . ,openstack-list--prefix-arguments)
-      (openstack-list-sort-key . ,tabulated-list-sort-key)
+      (openstack-list-sort-key . ,(list-mode-sort-key))
       (handler . openstack-list-bookmark-jump))))
 
 ;;;###autoload
@@ -2450,9 +2557,17 @@ says."
       (user-error "Unknown OpenStack resource type: %s" type))
     (let ((buffer (funcall display (and prefix t) scope)))
       (with-current-buffer buffer
-        (setq-local tabulated-list-sort-key sort)
-        (when (bound-and-true-p openstack--rendered)
-          (openstack-list--redraw)))
+        (if (and (derived-mode-p 'list-mode)
+                 (> (length list-mode-columns) 0))
+            (progn
+              (setq-local openstack-list--bookmark-sort nil)
+              (setq-local list-mode-default-sort-key nil)
+              (condition-case nil
+                  (list-mode-set-sort (car-safe sort) (cdr-safe sort))
+                (user-error
+                 (list-mode-set-sort nil))))
+          (setq-local openstack-list--bookmark-sort sort)
+          (setq-local list-mode-default-sort-key sort)))
       buffer)))
 
 ;;; Going up one level
@@ -2560,19 +2675,17 @@ without a scope is the top-level collection of TYPE."
                    (buffer-list)))))
 
 (defun openstack-list--children ()
-  "Return the IDs of the rows of the current table in display order.
+  "Return the IDs of the top-level rows of the current table.
 The function reads the rows that the buffer shows, so the sort
 column decides the order and a narrowed table reports what its
 reader sees."
   (declare (side-effect-free t))
-  (save-excursion
-    (goto-char (point-min))
-    (let (ids)
-      (while (not (eobp))
-        (when-let* ((id (openstack-list--id-at-point)))
-          (push id ids))
-        (forward-line 1))
-      (nreverse ids))))
+  (seq-keep (lambda (pair)
+              (let ((row (car pair)))
+                (when (and (zerop (cdr pair))
+                           (openstack-list-row-p row))
+                  (openstack-list-row-id row))))
+            (list-mode-visible-rows)))
 
 (defun openstack--sibling-collection ()
   "Return the collection that holds the siblings of the current resource.
@@ -2657,19 +2770,6 @@ forward."
   (interactive "p" openstack-mode)
   (openstack--move-sibling (- (or n 1))))
 
-;;; Buffer state
-
-(defvar-local openstack-list--noun "rows"
-  "Plural resource name of the current list, used in the mode line.
-A derived mode sets it, for example to \"servers\".")
-
-(defvar-local openstack-list--count 0
-  "Number of rows in the table of the current buffer.")
-
-(defvar-local openstack-list--rows nil
-  "Hash table that maps the row identities of the current buffer.
-The sorters read the typed cell values through it.")
-
 ;;; Rows and cells
 
 (defun openstack-list--rows (rows)
@@ -2716,149 +2816,134 @@ ID and a tag all answer."
   "Return the identity of ROW, a string.
 Use the resource ID of ROW, then its name, because a Swift
 container has no UUID; use NUMBER for a row without either
-field, so `tabulated-list-print' can find the row again."
+field."
   (declare (side-effect-free t))
   (or (openstack-list--row-identity-field row "ID")
       (openstack-list--row-identity-field row "Name")
       (format "row-%d" number)))
 
-(defun openstack-list--row-index (rows)
-  "Return a hash table that maps the row identities of ROWS to rows.
-The sorters of `tabulated-list-format' receive entry identities
-only, so they read the typed cell values through this index."
-  (declare (side-effect-free t))
-  (let ((index (make-hash-table :test #'equal))
-        (number 0))
-    (dolist (row rows index)
-      (setq number (1+ number))
-      (puthash (openstack-list--row-id row number) row index))))
+(defun openstack-list--field-key (field)
+  "Return the normalized key of FIELD for column de-duplication."
+  (declare (pure t) (side-effect-free t))
+  (downcase (string-replace "_" " " field)))
 
-(defun openstack-list--cell (row column)
-  "Return the display text of ROW's COLUMN, with its face.
-A status value takes its face from `openstack-status-faces', a
-date column named in `openstack-date-fields' takes
-`openstack-date', the `ID' column takes `openstack-id', and a
-value that differs from the previous refresh takes
-`openstack-field-changed'."
+(defun openstack-list--dedupe-fields (fields)
+  "Return FIELDS without duplicate normalized column names."
   (declare (side-effect-free t))
-  (let* ((value (gethash column row))
-         (previous (and (listp openstack--previous-data)
-                        (openstack--row-match openstack--previous-data row)))
-         (changed (and previous
-                       (not (openstack--data-equal-p
-                             value (gethash column previous)))))
-         (face (openstack--cell-face column value changed))
-         (text (openstack--format-value value)))
-    (if face (propertize text 'face face) text)))
+  (let ((seen (make-hash-table :test #'equal))
+        result)
+    (dolist (field fields (nreverse result))
+      (let ((key (openstack-list--field-key field)))
+        (unless (gethash key seen)
+          (puthash key field seen)
+          (push field result))))))
 
-(defun openstack-list--identities (rows)
-  "Return ROWS as a list of (ID . ROW) pairs, in table order.
-The identity of a row comes from `openstack-list--row-id', so a
-caller reads the identity that the table itself uses."
-  (declare (side-effect-free t))
+(defun openstack-list--make-row (type data parent-key parent-id number)
+  "Return an OpenStack row for TYPE and DATA.
+PARENT-KEY and PARENT-ID describe the parent of a child row, or
+are nil for a top-level row.  NUMBER supplies the fallback identity
+of a row without an ID or name."
+  (let* ((id (openstack-list--row-id data number))
+         (key (if parent-key
+                  (list parent-key type id)
+                (list type id))))
+    (openstack-list-row-create
+     :key key
+     :type type
+     :id id
+     :data data
+     :parent-id parent-id
+     :expandable (and (null parent-key)
+                      (openstack-list--child-types type)
+                      t))))
+
+(defun openstack-list--raw-rows-to-list (type rows)
+  "Return top-level row objects of resource TYPE for ROWS."
   (let ((number 0))
-    (mapcar (lambda (row)
+    (mapcar (lambda (data)
               (setq number (1+ number))
-              (cons (openstack-list--row-id row number) row))
+              (openstack-list--make-row type data nil nil number))
             rows)))
 
-(defun openstack-list--entries (rows columns)
-  "Return `tabulated-list-entries' for ROWS and COLUMNS.
-Each element pairs the row identity with a vector of cell
-strings.  The identity keeps point on the same resource when a
-refresh re-sorts the table.  Emacs 31 requires a list here: a
-cons makes `tabulated-list-print-entry' signal a type error."
-  (declare (side-effect-free t))
-  (mapcar
-   (lambda (pair)
-     (list (car pair)
-           (vconcat (mapcar (lambda (column)
-                              (openstack-list--cell (cdr pair) column))
-                            columns))))
-   (openstack-list--identities rows)))
+(cl-defmethod list-row-cells ((row openstack-list-row) columns)
+  "Return the cells of ROW for COLUMNS.
+Each cell reads the field named by the column's `:openstack-field'
+property, keeps its face and carries the resource properties used
+by xref and by commands that read the row text."
+  (let ((cells (make-vector (length columns) "")))
+    (dotimes (index (length columns))
+      (let ((column (aref columns index)))
+        (when-let* ((field (plist-get (nthcdr 3 column) :openstack-field)))
+          (aset cells index (openstack-list--list-cell row field)))))
+    cells))
 
-(defun openstack-list--indent-entry (entry)
-  "Return ENTRY with its first non-empty cell indented.
-The indentation comes from `openstack-list-expand-indent', so a
-child row reads as a row below its parent."
-  (declare (side-effect-free t))
-  (let* ((cells (copy-sequence (cadr entry)))
-         (index (cl-position-if (lambda (cell)
-                                  (and (stringp cell)
-                                       (not (string-empty-p cell))))
-                                cells))
-         (indent (make-string (max openstack-list-expand-indent 0) ?\s)))
-    (when index
-      (aset cells index (concat indent (aref cells index))))
-    (list (car entry) cells)))
+(cl-defmethod list-row-visit ((row openstack-list-row))
+  "Display the resource of ROW in its show buffer."
+  (let* ((type (openstack-list-row-type row))
+         (id (openstack-list-row-id row))
+         (entry (and type (openstack-resource-type type)))
+         (openstack--display-parent
+          (or (openstack-list-row-parent-id row)
+              (and type openstack-list--scope
+                   (equal (plist-get openstack-list--scope :type)
+                          (openstack-resource-parent-type type))
+                   (plist-get openstack-list--scope :id)))))
+    (cond
+     ((null type) (funcall openstack-show-command id))
+     (entry (funcall (nth 2 entry) id))
+     (t (user-error "No display command for resource type %s" type)))))
 
-(defun openstack-list--woven-entries (rows groups columns)
-  "Return the table entries of ROWS with the child rows of GROUPS.
-GROUPS is a list of (PARENT-ID CHILD-TYPE ROWS) lists from
-`openstack-list--child-groups', and COLUMNS names the table
-columns.  The children of a row follow it, so a table without a
-sort column reads as a tree.  A sort keeps the pair together
-through `openstack-list--sorter'."
-  (let ((entries (openstack-list--entries rows columns))
-        (children (make-hash-table :test #'equal)))
-    (dolist (group groups)
-      (puthash (nth 0 group)
-               (append (gethash (nth 0 group) children)
-                       (openstack-list--entries (nth 2 group) columns))
-               children))
-    (let (woven)
-      (dolist (entry entries)
-        (push entry woven)
-        (dolist (child-entry (gethash (car entry) children))
-          (push (openstack-list--indent-entry child-entry) woven)))
-      (nreverse woven))))
+(cl-defmethod list-row-help-echo ((row openstack-list-row))
+  "Return the tooltip of the line of ROW."
+  (let* ((id (openstack-list-row-id row))
+         (name (openstack-resource-name (openstack-list-row-data row))))
+    (if (and (stringp name)
+             (not (string-empty-p name))
+             (not (equal name id)))
+        (format "Open %s (%s)" name id)
+      (format "Open %s" id))))
 
-;;; Row expansion
+(cl-defmethod list-row-mouse-face ((_row openstack-list-row))
+  "Return the face that marks the name cell of an OpenStack row."
+  'highlight)
 
-(defvar-local openstack-list--expanded nil
-  "Hash table of the row IDs whose child rows the table shows.
-The table speaks of the buffer alone, so a refresh keeps every
-expanded row open.")
-(put 'openstack-list--expanded 'permanent-local t)
+(cl-defmethod list-row-cells ((row openstack-list-message-row) columns)
+  "Return the message of ROW in the first column of COLUMNS."
+  (let ((cells (make-vector (length columns) "")))
+    (when (> (length cells) 0)
+      (aset cells 0 (or (openstack-list-message-row-text row) "")))
+    cells))
 
-(defvar-local openstack-list--child-answers nil
-  "Hash table of the child rows that the current buffer fetched.
-The key is a cons of the child resource type and the parent row ID,
-the value a plist with these keys:
+(cl-defmethod list-row-visit ((_row openstack-list-message-row))
+  "Signal that a message row opens no resource."
+  (user-error "No OpenStack resource at point"))
 
-  :state  `pending', `done' or `error'
-  :rows   the parsed child list of a `done' answer
-  :error  the condition of an `error' answer
+(defun openstack-list--list-cell (row field)
+  "Return the display cell of ROW's FIELD."
+  (let* ((data (openstack-list-row-data row))
+         (value (and (hash-table-p data) (openstack--hash-field data field)))
+         (previous (and (listp openstack--previous-data)
+                        (hash-table-p data)
+                        (openstack--row-match openstack--previous-data data)))
+         (old-value (and previous (openstack--hash-field previous field)))
+         (changed (and previous
+                       (not (openstack--data-equal-p value old-value))))
+         (face (openstack--cell-face field value changed))
+         (cell (copy-sequence (openstack--format-value value)))
+         (id (openstack-list-row-id row))
+         (type (openstack-list-row-type row))
+         (parent (openstack-list-row-parent-id row)))
+    (when face
+      (add-text-properties 0 (length cell) (list 'face face) cell))
+    (add-text-properties
+     0 (length cell)
+     (append (list 'openstack-id id)
+             (and type (list 'openstack-ref-type type))
+             (and parent (list 'openstack-ref-parent parent)))
+     cell)
+    cell))
 
-A refresh drops the table, so an expanded row reads the cloud
-again.")
-(put 'openstack-list--child-answers 'permanent-local t)
-
-(defvar-local openstack-list--row-types nil
-  "Hash table that maps the identity of a child row to its type.
-A parent row needs no entry: its type is the type of the table.")
-
-(defvar-local openstack-list--row-parents nil
-  "Hash table that maps the identity of a child row to its parent.
-The sorters read it, so a sort never separates a row from its
-children.")
-
-(defun openstack-list--expanded-p (id)
-  "Return non-nil when the table shows the child rows of row ID."
-  (declare (side-effect-free t))
-  (and (hash-table-p openstack-list--expanded)
-       (gethash id openstack-list--expanded)))
-
-(defun openstack-list--set-expanded (id value)
-  "Show the child rows of row ID when VALUE is non-nil, else hide them.
-Return VALUE."
-  (unless (hash-table-p openstack-list--expanded)
-    (setq-local openstack-list--expanded
-                (make-hash-table :test #'equal)))
-  (if value
-      (puthash id t openstack-list--expanded)
-    (remhash id openstack-list--expanded))
-  value)
+;;; Child rows
 
 (defun openstack-list--child-table ()
   "Return the child answer table of the current buffer."
@@ -2878,81 +2963,102 @@ before its ports."
         (when (equal type (plist-get (plist-get (cdr cell) :parent) :type))
           (push (car cell) types))))))
 
-(defun openstack-list--children-arrived (buffer)
-  "Reprint the table of BUFFER now that a child answer arrived.
-BUFFER is ignored when it is dead or no longer shows a collection,
-because the answer belongs to a view that is gone."
+(defun openstack-list--children-for-row (row &optional start)
+  "Return the child rows of ROW, or `:pending' while a fetch runs.
+When START is non-nil, start the fetch of every missing child type."
+  (let* ((type (openstack-list-row-type row))
+         (parent-key (list-row-key row))
+         (child-types (openstack-list--child-types type))
+         (table (openstack-list--child-table))
+         (pending nil))
+    (dolist (child-type child-types)
+      (let* ((key (cons parent-key child-type))
+             (state (gethash key table)))
+        (when (and start (null state))
+          (let ((token (list nil))
+                (buffer (current-buffer))
+                (parent-id (openstack-list-row-id row)))
+            (puthash key
+                     (list :state 'pending
+                           :token token
+                           :process nil)
+                     table)
+            (condition-case err
+                (let ((process
+                       (openstack-resource-list-async
+                        child-type
+                        (lambda (rows)
+                          (when (buffer-live-p buffer)
+                            (with-current-buffer buffer
+                              (when (and (eq table openstack-list--child-answers)
+                                         (eq (plist-get (gethash key table) :token)
+                                             token))
+                                (let ((state (copy-sequence (gethash key table))))
+                                  (plist-put state :state 'done)
+                                  (plist-put state :rows (openstack-list--rows rows))
+                                  (plist-put state :process nil)
+                                  (puthash key state table))
+                                (openstack-list--children-settled buffer parent-key)))))
+                        (lambda (err)
+                          (when (buffer-live-p buffer)
+                            (with-current-buffer buffer
+                              (when (and (eq table openstack-list--child-answers)
+                                         (eq (plist-get (gethash key table) :token)
+                                             token))
+                                (let ((state (copy-sequence (gethash key table))))
+                                  (plist-put state :state 'error)
+                                  (plist-put state :error err)
+                                  (plist-put state :process nil)
+                                  (puthash key state table))
+                                (message "OpenStack %s of %s: %s"
+                                         child-type parent-id
+                                         (openstack--error-string err))
+                                (openstack-list--children-settled buffer parent-key)))))
+                        (openstack-resource-parent-arguments child-type parent-id))))
+                  (when (processp process)
+                    (let ((state (copy-sequence (gethash key table))))
+                      (plist-put state :process process)
+                      (puthash key state table))))
+              (error
+               (let ((state (copy-sequence (gethash key table))))
+                 (plist-put state :state 'error)
+                 (plist-put state :error err)
+                 (plist-put state :process nil)
+                 (puthash key state table))))))
+        (let ((state (gethash key table)))
+          (when (or (null state) (eq (plist-get state :state) 'pending))
+            (setq pending t)))))
+    (if pending
+        :pending
+      (let (child-rows)
+        (dolist (child-type child-types)
+          (let* ((key (cons parent-key child-type))
+                 (state (gethash key table))
+                 (rows (plist-get state :rows)))
+            (when (eq (plist-get state :state) 'done)
+              (let ((number 0))
+                (dolist (data rows)
+                  (setq number (1+ number))
+                  (push (openstack-list--make-row
+                         child-type data parent-key
+                         (openstack-list-row-id row) number)
+                        child-rows))))))
+        (nreverse child-rows)))))
+
+(defun openstack-list--children-settled (buffer parent-key)
+  "Deliver the child rows of BUFFER for PARENT-KEY when all arrived."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (when (and (derived-mode-p 'openstack-list-mode)
-                 openstack--rendered
-                 openstack--last-data)
-        (openstack-list--redraw)))))
+      (when-let* ((row (list-mode-find-row parent-key)))
+        (let ((answer (openstack-list--children-for-row row)))
+          (unless (eq answer :pending)
+            (openstack-list--sync-columns)
+            (list-mode-set-children row answer)))))))
 
-(defun openstack-list--fetch-children (child-type id)
-  "Return the child rows of type CHILD-TYPE for parent ID.
-Run `CHILD-TYPE list' with the parent arguments of the definition
-of CHILD-TYPE, so the client filters the rows by ID, and answer
-the rows that an earlier call delivered.  The call is asynchronous
-and runs once per buffer and parent: a `pending' answer starts no
-second call, and an `error' answer waits for the next refresh, so
-a failing relation cannot loop."
-  (let* ((key (cons child-type id))
-         (table (openstack-list--child-table))
-         (answer (gethash key table)))
-    (cond
-     ((null answer)
-      (puthash key (list :state 'pending) table)
-      (let ((buffer (current-buffer)))
-        (condition-case err
-            (openstack-resource-list-async
-             child-type
-             (lambda (rows)
-               (when (buffer-live-p buffer)
-                 (with-current-buffer buffer
-                   (puthash key
-                            (list :state 'done
-                                  :rows (openstack-list--rows rows))
-                            (openstack-list--child-table))
-                   (openstack-list--children-arrived buffer))))
-             (lambda (err)
-               (when (buffer-live-p buffer)
-                 (with-current-buffer buffer
-                   (puthash key (list :state 'error :error err)
-                            (openstack-list--child-table))
-                   (message "OpenStack %s of %s: %s"
-                            child-type id (openstack--error-string err))
-                   (openstack-list--children-arrived buffer))))
-             (openstack-resource-parent-arguments child-type id))
-          (error
-           (puthash key (list :state 'error :error err) table))))
-      nil)
-     ((eq (plist-get answer :state) 'done)
-      (plist-get answer :rows))
-     (t nil))))
-
-(defun openstack-list--child-groups (type rows)
-  "Return the child rows of a table of TYPE for its expanded ROWS.
-The value is a list of (PARENT-ID CHILD-TYPE ROWS) lists in row
-order, one per parent and relation.  An expanded row fetches the
-rows of every type that names TYPE as its parent and answers those
-that arrived."
-  (let (groups)
-    (dolist (pair (openstack-list--identities rows) (nreverse groups))
-      (let ((id (car pair)))
-        (when (openstack-list--expanded-p id)
-          (dolist (child-type (openstack-list--child-types type))
-            (when-let* ((rows (openstack-list--fetch-children child-type id)))
-              (push (list id child-type rows) groups))))))))
-
-(defun openstack-list--entry-root (entry)
-  "Return the row entry that holds ENTRY, or ENTRY itself.
-The root of a child row is its parent row, so a sort keeps a row
-and its children together."
-  (declare (side-effect-free t))
-  (let ((parent (and (hash-table-p openstack-list--row-parents)
-                     (gethash (car entry) openstack-list--row-parents))))
-    (if parent (list parent) entry)))
+(cl-defmethod list-row-children ((row openstack-list-row))
+  "Return the child rows of ROW, fetching them on first expansion."
+  (when (openstack-list--child-types (openstack-list-row-type row))
+    (openstack-list--children-for-row row t)))
 
 ;;; Sorting
 
@@ -2975,39 +3081,28 @@ and every other pair compares as strings, ignoring case."
       (string-collate-lessp a b nil t)))
    (t (string-collate-lessp (format "%s" a) (format "%s" b) nil t))))
 
-(defun openstack-list--sort-value (column entry)
-  "Return the value of COLUMN for ENTRY, or nil when the row has none."
+(defun openstack-list--row-sort-value (row field)
+  "Return the value of ROW's FIELD, or nil."
   (declare (side-effect-free t))
-  (when-let* ((row (gethash (car entry) openstack-list--rows)))
-    (gethash column row)))
+  (let ((data (openstack-list-row-data row)))
+    (and (hash-table-p data) (openstack--hash-field data field))))
 
-(defun openstack-list--entry-lessp (column entry-a entry-b)
-  "Return non-nil when the value of COLUMN puts ENTRY-A before ENTRY-B.
-The comparison reads typed values, so a numeric column sorts as
-numbers, and a row without a value sorts last."
+(defun openstack-list--row-lessp (field row-a row-b)
+  "Return non-nil when FIELD of ROW-A sorts before ROW-B."
   (declare (side-effect-free t))
-  (let ((a (openstack-list--sort-value column entry-a))
-        (b (openstack-list--sort-value column entry-b)))
+  (let ((a (openstack-list--row-sort-value row-a field))
+        (b (openstack-list--row-sort-value row-b field)))
     (cond ((and a b) (openstack-list--value-lessp a b))
           ((null a) nil)
           (t t))))
 
-(defun openstack-list--sorter (column)
-  "Return the sort predicate of COLUMN.
+(defun openstack-list--sorter (field)
+  "Return the row sort predicate for FIELD.
 The predicate compares typed values, so a numeric column sorts as
-numbers.  Rows without a value sort last.  A child row sorts by the
-value of its parent row, and the parent row comes before its
-children, so a sort never separates a row from the rows it shows."
+numbers, and a row without a value sorts last."
   (declare (side-effect-free t))
-  (lambda (entry-a entry-b)
-    (let ((root-a (openstack-list--entry-root entry-a))
-          (root-b (openstack-list--entry-root entry-b)))
-      (if (not (equal (car root-a) (car root-b)))
-          (openstack-list--entry-lessp column root-a root-b)
-        (cond ((equal (car entry-a) (car root-a))
-               (not (equal (car entry-b) (car root-b))))
-              ((equal (car entry-b) (car root-b)) nil)
-              (t (openstack-list--entry-lessp column entry-a entry-b)))))))
+  (lambda (row-a row-b)
+    (openstack-list--row-lessp field row-a row-b)))
 
 (defun openstack-list--numeric-column-p (rows column)
   "Return non-nil when every value in ROWS of COLUMN is a number.
@@ -3016,7 +3111,9 @@ An empty column does not count as numeric."
   (let ((seen nil)
         (numeric t))
     (dolist (row rows)
-      (let ((value (gethash column row)))
+      (let ((value (if (hash-table-p row)
+                       (openstack--hash-field row column)
+                     (openstack-list--row-sort-value row column))))
         (when value
           (setq seen t)
           (unless (or (numberp value)
@@ -3025,7 +3122,7 @@ An empty column does not count as numeric."
             (setq numeric nil)))))
     (and seen numeric)))
 
-;;; Column labels
+;;; Columns
 
 (defun openstack-list--column-label (column)
   "Return the header label of COLUMN, a field name of a list row.
@@ -3045,45 +3142,125 @@ and `id' reads ID."
                (split-string column "[_ ]" t)
                " ")))
 
-;;; Column widths
+(defun openstack-list--expanded-child-types ()
+  "Return the child types of the expanded rows of the current table.
+Child state that survives a narrow or a collapse keeps its columns
+available when the row prints again."
+  (let (types)
+    (dolist (row list-mode-rows)
+      (when (and (openstack-list-row-p row)
+                 (list-row-expanded row))
+        (dolist (child-type (openstack-list--child-types
+                             (openstack-list-row-type row)))
+          (cl-pushnew child-type types :test #'equal))))
+    (when (hash-table-p openstack-list--child-answers)
+      (maphash (lambda (key _state)
+                 (when (consp key)
+                   (cl-pushnew (cdr key) types :test #'equal)))
+               openstack-list--child-answers))
+    (nreverse types)))
 
-(defvar-local openstack-list--width-window nil
-  "Window that decides the column widths, or nil before a render.
-The buffer holds one `tabulated-list-format' for every window that
-shows it, so one window decides the widths.  A render pins the
-window that draws the table here, and a later resize reads the pin,
-because a timer or a frame event never restyles the columns from a
-window of another size.")
+(defun openstack-list--child-raw-rows ()
+  "Return the loaded child raw rows of the current table."
+  (let (rows)
+    (when (hash-table-p openstack-list--child-answers)
+      (maphash (lambda (_key state)
+                 (when (eq (plist-get state :state) 'done)
+                   (setq rows (append rows (plist-get state :rows)))))
+               openstack-list--child-answers))
+    rows))
 
-(defvar-local openstack-list--fit-width nil
-  "Column budget of the last render, or nil before the first one.
-A resize compares `openstack-list--available-width' with this value
-before it redraws, so an event that changes no width reprints
-nothing.")
+(defun openstack-list--known-raw-rows ()
+  "Return the top-level and loaded child raw rows of the current table."
+  (append (copy-sequence openstack-list--display-rows)
+          (openstack-list--child-raw-rows)))
 
-(defun openstack-list--width-window (&optional hint)
-  "Return the window whose width decides the column widths.
-Prefer the pin in `openstack-list--width-window' while it still
-shows the table, then HINT, then the selected window while it shows
-the table, then the first window that shows it."
-  (declare (side-effect-free t))
-  (let ((shown (get-buffer-window-list (current-buffer) nil t)))
-    (cond
-     ((memq openstack-list--width-window shown)
-      openstack-list--width-window)
-     ((memq hint shown) hint)
-     ((memq (selected-window) shown) (selected-window))
-     ((car shown))
-     (t (selected-window)))))
+(defun openstack-list--table-fields (&optional top-rows fields)
+  "Return the column field order for the current table.
+TOP-ROWS defaults to `openstack-list--display-rows' and FIELDS to
+`openstack-list--fields'.  The parent columns come first, then the
+declared and extra columns of every expanded child type."
+  (let* ((top-rows (or top-rows openstack-list--display-rows))
+         (fields (or fields openstack-list--fields))
+         (parent-fields (or (openstack-list-columns top-rows fields) fields))
+         (declared (mapcan (lambda (child-type)
+                             (copy-sequence
+                              (openstack-resource-list-fields child-type)))
+                           (openstack-list--expanded-child-types)))
+         (child-columns (or (openstack-list-columns
+                             (openstack-list--child-raw-rows) declared)
+                            declared)))
+    (openstack-list--dedupe-fields (append parent-fields child-columns))))
 
-(defun openstack-list--pin-width-window (&optional hint)
-  "Pin the window that decides the column widths, and return it.
-HINT is the window that the caller offers, or nil.  A window that
-does not show the table stays unpinned."
-  (let ((window (openstack-list--width-window hint)))
-    (when (memq window (get-buffer-window-list (current-buffer) nil t))
-      (setq openstack-list--width-window window))
-    window))
+(defun openstack-list--column-specs (fields known-rows)
+  "Return the `list-mode-columns' specification for FIELDS and KNOWN-ROWS.
+One non-numeric column takes the remaining window width, so a
+numeric last column keeps its right alignment close to its value."
+  (let* ((numeric (mapcar (lambda (field)
+                            (openstack-list--numeric-column-p
+                             known-rows field))
+                          fields))
+         (stretch
+          (cl-position-if
+           (lambda (pair)
+             (and (not (cdr pair))
+                  (not (string-equal-ignore-case (car pair) "id"))))
+           (cl-mapcar #'cons fields numeric))))
+    (when (null stretch)
+      (setq stretch (if fields 0 nil)))
+    (vconcat
+     (cl-loop
+      for field in fields
+      for index from 0
+      for right in numeric
+      for label = (openstack-list--column-label field)
+      for width = (max openstack-list-min-column-width
+                       (string-width label))
+      collect
+      (list label
+            (if (= index stretch) 0 width)
+            (openstack-list--sorter field)
+            :openstack-field field
+            :right-align right
+            :min-width openstack-list-min-column-width)))))
+
+(defun openstack-list--sync-columns (&optional top-rows fields)
+  "Install the columns of the current table and return non-nil if changed.
+TOP-ROWS and FIELDS default to the values of the last render."
+  (let* ((field-list (openstack-list--table-fields top-rows fields))
+         (known-rows (openstack-list--known-raw-rows))
+         (layout (mapcar (lambda (field)
+                           (list field
+                                 (openstack-list--numeric-column-p
+                                  known-rows field)))
+                         field-list)))
+    (unless (and (equal layout openstack-list--column-layout)
+                 (> (length list-mode-columns) 0))
+      (let* ((first (null openstack-list--column-layout))
+             (specs (openstack-list--column-specs field-list known-rows))
+             (sort (if first
+                       (or (list-mode-sort-key)
+                           openstack-list--bookmark-sort
+                           list-mode-default-sort-key)
+                     (list-mode-sort-key)))
+             (deltas (and (bound-and-true-p list-mode--width-deltas)
+                          (copy-sequence list-mode--width-deltas))))
+        (when (and sort
+                   (not (cl-some (lambda (spec)
+                                   (equal (car spec) (car sort)))
+                                 (append specs nil))))
+          (setq sort nil)
+          (setq-local openstack-list--bookmark-sort nil))
+        (setq-local list-mode-columns specs)
+        (setq-local list-mode-default-sort-key sort)
+        (setq-local openstack-list--column-layout layout)
+        (list-mode-init)
+        (setq-local list-mode-default-sort-key nil)
+        (when deltas
+          (setq-local list-mode--width-deltas deltas))
+        t))))
+
+;;; Rendering
 
 (defun openstack-list--natural-widths (rows columns)
   "Return the width that each column needs to show all ROWS.
@@ -3099,127 +3276,6 @@ the whole of its label."
                     (string-width
                      (openstack--format-value (gethash column row))))))))
    columns))
-
-(defun openstack-list--available-width (columns &optional window)
-  "Return the cell width available for COLUMNS in WINDOW.
-The result leaves room for `tabulated-list-padding' and for the
-separator that `tabulated-list-print-col' inserts after every
-column but the last."
-  (declare (side-effect-free t))
-  (let ((window (openstack-list--width-window window))
-        (separators (max 0 (1- (length columns)))))
-    (max (* (length columns) openstack-list-min-column-width)
-         (- (window-width window) tabulated-list-padding separators))))
-
-(defun openstack-list--column-floors (columns)
-  "Return the narrowest width of every name in COLUMNS.
-A column keeps `openstack-list-min-column-width' and the whole of
-its own label, so a fitted table never cuts a column header."
-  (declare (side-effect-free t))
-  (mapcar (lambda (column)
-            (max openstack-list-min-column-width
-                 (string-width (openstack-list--column-label column))))
-          columns))
-
-(defun openstack-list--widest-above-floor (widths floors)
-  "Return the position of the widest column that can shrink.
-WIDTHS holds the column widths and FLOORS their narrowest values.
-The answer is nil when every column already sits at its floor."
-  (declare (pure t) (side-effect-free t))
-  (let ((position 0)
-        (number 0)
-        (widest nil))
-    (dolist (width widths)
-      (when (and (> width (nth number floors))
-                 (or (null widest) (> width widest)))
-        (setq widest width
-              position number))
-      (setq number (1+ number)))
-    (and widest position)))
-
-(defun openstack-list--fit-widths (widths available &optional minimums)
-  "Return WIDTHS shrunk to fit AVAILABLE characters.
-Shrink the widest column first.  MINIMUMS holds the narrowest width
-of each column and defaults to `openstack-list-min-column-width'
-for every one of them.  A column never goes below its minimum, and
-`tabulated-list-print-col' then truncates the cells that still
-overflow."
-  (declare (side-effect-free t))
-  (let ((widths (copy-sequence widths))
-        (floors (or minimums
-                    (make-list (length widths)
-                               openstack-list-min-column-width)))
-        (total (apply #'+ widths)))
-    (let ((position (and (> total available)
-                         (openstack-list--widest-above-floor widths floors))))
-      (while position
-        (setf (nth position widths)
-              (max (nth position floors)
-                   (- (nth position widths) (- total available))))
-        (setq total (apply #'+ widths))
-        (setq position (and (> total available)
-                            (openstack-list--widest-above-floor
-                             widths floors)))))
-    widths))
-
-(defun openstack-list--format (rows columns &optional window)
-  "Return `tabulated-list-format' for ROWS and COLUMNS.
-Every column sorts through `openstack-list--sorter', a numeric
-column is right-aligned, and the widths fit WINDOW, which defaults
-to the window that decides the widths of the table."
-  (declare (side-effect-free t))
-  (let* ((minimums (openstack-list--column-floors columns))
-         (widths (openstack-list--fit-widths
-                  (openstack-list--natural-widths rows columns)
-                  (openstack-list--available-width columns window)
-                  minimums))
-         (format nil))
-    (dolist (column columns)
-      (push (list (openstack-list--column-label column)
-                  (pop widths)
-                  (openstack-list--sorter column)
-                  :right-align (openstack-list--numeric-column-p rows column))
-            format))
-    (vconcat (nreverse format))))
-
-;;; Rendering
-
-(defun openstack-list--row-help (id)
-  "Return the tooltip of the table row with identity ID.
-Name the row by its name field and its ID, as the completion
-prompt names a candidate."
-  (declare (side-effect-free t))
-  (let ((row (and (hash-table-p openstack-list--rows)
-                  (gethash id openstack-list--rows))))
-    (if-let* ((name (and row (openstack-resource-name row))))
-        (format "Open %s (%s)" name id)
-      (format "Open %s" id))))
-
-(defun openstack-list--print-entry (id columns)
-  "Print the table row of ID with cell strings COLUMNS.
-`tabulated-list-print-entry' draws the cells; this function then
-makes the whole line an `openstack-object' button that carries
-`openstack-id', so RET, `mouse-2', a click and `push-button' open
-the row's resource from any column and a tooltip names it.  A
-child row also carries its resource type in `openstack-ref-type'
-and its parent in `openstack-ref-parent', so it opens in the mode
-of its own type and a definition that shows the resource through
-its parent gets the parent ID."
-  (let ((start (point))
-        (type (and (hash-table-p openstack-list--row-types)
-                   (gethash id openstack-list--row-types)))
-        (parent (and (hash-table-p openstack-list--row-parents)
-                     (gethash id openstack-list--row-parents))))
-    (tabulated-list-print-entry id columns)
-    (add-text-properties start (1- (point))
-                         (append (list 'openstack-id id)
-                                 (and type
-                                      (list 'openstack-ref-type type))
-                                 (and parent
-                                      (list 'openstack-ref-parent
-                                            parent))))
-    (openstack--buttonize start (1- (point))
-                          (openstack-list--row-help id))))
 
 (defun openstack-list--table-line (cells widths aligns)
   "Return CELLS as one table line, padded to WIDTHS with ALIGNS.
@@ -3283,36 +3339,17 @@ function and the list mode of TYPE show the same columns.  Signal
      (openstack-resource-list-fields type)
      (format "(no %s)" (plist-get definition :noun)))))
 
-(defun openstack-list--child-fields (groups)
-  "Return the column order of the child rows of GROUPS.
-GROUPS is a list of (PARENT-ID CHILD-TYPE ROWS) lists, and the
-table adds the column order of every expanded child type after the
-columns of the parent, so a child row shows its own columns."
-  (declare (side-effect-free t))
-  (let (fields)
-    (dolist (group groups (nreverse fields))
-      (dolist (field (openstack-resource-list-fields (nth 1 group)))
-        (unless (member field fields)
-          (push field fields))))))
-
-(defun openstack-list--remember-children (groups)
-  "Record the type and parent of the child rows of GROUPS.
-The printer reads the type to open a child row in its own mode,
-and the sorters read the parent to keep a row beside its
-children."
-  (let ((types (make-hash-table :test #'equal))
-        (parents (make-hash-table :test #'equal)))
-    (dolist (group groups)
-      (let ((parent (nth 0 group))
-            (type (nth 1 group)))
-        (dolist (pair (openstack-list--identities (nth 2 group)))
-          (puthash (car pair) type types)
-          (puthash (car pair) parent parents))))
-    (setq-local openstack-list--row-types types)
-    (setq-local openstack-list--row-parents parents)))
+(defun openstack-list--redraw ()
+  "Redraw the table from the cached rows, without a new fetch."
+  (when (and openstack--rendered openstack--last-data)
+    (let* ((openstack--previous-data openstack--last-data)
+           (openstack--previous-index
+            (and (listp openstack--last-data)
+                 (openstack--row-index openstack--last-data))))
+      (funcall openstack-render-function nil openstack--last-data))))
 
 (defun openstack-list-render (placeholder rows fields)
-  "Render PLACEHOLDER or ROWS as a `tabulated-list-mode' table.
+  "Render PLACEHOLDER or ROWS as a `list-mode' table.
 PLACEHOLDER is a string such as \"(no servers)\", inserted when
 ROWS is empty.  ROWS is the parsed `RESOURCE list' JSON, a list
 of hash tables.  FIELDS names the columns shown first, in that
@@ -3322,123 +3359,48 @@ modes call this from their `openstack-render-function' with their
 own column order.
 
 An expanded row shows the rows of every resource type that names
-the type of the table as its parent, as in
-`openstack-list-toggle-expansion'.  The child rows take the
-columns of their own type after the columns of the parent, so one
-table shows both."
-  (let* ((rows (openstack-list--filtered-rows (openstack-list--rows rows)))
-         (type (openstack-resource-type-for-mode major-mode))
-         (groups (openstack-list--child-groups type rows))
-         (child-rows (apply #'append (mapcar (lambda (group) (nth 2 group))
-                                             groups)))
-         (all-rows (append rows child-rows))
-         (all-fields (append fields (openstack-list--child-fields groups)))
-         (columns (or (openstack-list-columns all-rows all-fields) fields))
-         (window (openstack-list--pin-width-window)))
-    (setq-local openstack-list--count (length rows))
-    (openstack-list--remember-children groups)
-    (setq-local openstack-list--rows (openstack-list--row-index all-rows))
-    (setq-local openstack-list--fit-width
-                (openstack-list--available-width columns window))
-    (setq-local tabulated-list-format
-                (openstack-list--format all-rows columns window))
-    (setq-local tabulated-list-entries
-                (and rows (openstack-list--woven-entries rows groups columns)))
-    ;; The renderer supplies its own printer, so it can fill a plain
-    ;; buffer as well as a buffer in `openstack-list-mode'.
-    (setq-local tabulated-list-printer #'openstack-list--print-entry)
-    (tabulated-list-init-header)
-    (tabulated-list-print t)
-    (when (null rows)
-      (let ((inhibit-read-only t))
-        (goto-char (point-min))
-        (insert (if (and openstack-list--filter
-                         (not (string-empty-p openstack-list--filter)))
-                    (format "(no rows match %s)" openstack-list--filter)
-                  placeholder)
-                "\n")))
-    (set-buffer-modified-p nil)))
-
-(defun openstack-list--redraw ()
-  "Redraw the table from the cached rows, without a new fetch.
-`openstack-list--run-refits' calls this after a resize, because the
-column widths depend on the window width.  The rows stay the same,
-so no cell takes the change face."
-  (when (and openstack--rendered openstack--last-data)
-    (let* ((openstack--previous-data openstack--last-data)
-           (openstack--previous-index
-            (and (listp openstack--last-data)
-                 (openstack--row-index openstack--last-data))))
-      (funcall openstack-render-function nil openstack--last-data))))
-
-(defun openstack-list--refit-needed-p (window)
-  "Return non-nil when WINDOW offers another column budget.
-The table holds the budget of its last render in
-`openstack-list--fit-width', so a frame event that changed no width
-asks for no reprint.  A buffer that never rendered needs none."
-  (declare (side-effect-free t))
-  (let ((columns (mapcar #'car (append tabulated-list-format nil))))
-    (and openstack-list--fit-width
-         columns
-         (not (equal (openstack-list--available-width columns window)
-                     openstack-list--fit-width)))))
-
-(defvar openstack-list--refit-buffers nil
-  "List buffers that wait for a column refit.")
-
-(defvar openstack-list--refit-timer nil
-  "Timer that runs the pending column refits, or nil.")
-
-(defun openstack-list--schedule-refit ()
-  "Queue a column refit of the current list buffer.
-`window-size-change-functions' runs during redisplay, and a reprint
-must wait for the redisplay to end, so the refit goes through a
-zero delay timer."
-  (cl-pushnew (current-buffer) openstack-list--refit-buffers)
-  (unless (timerp openstack-list--refit-timer)
-    (setq openstack-list--refit-timer
-          (run-at-time 0 nil #'openstack-list--run-refits))))
-
-(defun openstack-list--run-refits ()
-  "Redraw the list buffers that wait for a column refit."
-  (setq openstack-list--refit-timer nil)
-  (dolist (buffer (prog1 openstack-list--refit-buffers
-                    (setq openstack-list--refit-buffers nil)))
-    (when (buffer-live-p buffer)
-      (with-current-buffer buffer
-        (when (and (derived-mode-p 'openstack-list-mode)
-                   (openstack-list--refit-needed-p
-                    (openstack-list--width-window)))
-          (openstack-list--redraw))))))
-
-(defun openstack-list--window-size-changed (frame)
-  "Queue a column refit for the list buffers shown in FRAME.
-A resize changes the width that the columns can use.  Only a buffer
-whose column budget changed repaints, so an event that grows the
-echo area costs nothing."
-  (dolist (window (window-list frame 'nomini))
-    (with-current-buffer (window-buffer window)
-      (when (and (derived-mode-p 'openstack-list-mode)
-                 (openstack-list--refit-needed-p window))
-        (openstack-list--schedule-refit)))))
-
-(add-hook 'window-size-change-functions #'openstack-list--window-size-changed)
+the type of the table as its parent, and the child rows load
+through `list-mode-set-children'."
+  (unless (derived-mode-p 'list-mode)
+    (openstack-list-mode))
+  (let* ((type (openstack-resource-type-for-mode major-mode))
+         (raw-rows (openstack-list--rows rows))
+         (filtered (openstack-list--filtered-rows raw-rows))
+         (count (length filtered)))
+    (setq-local openstack-list--fields fields)
+    (setq-local openstack-list--display-rows filtered)
+    (let* ((columns-changed (openstack-list--sync-columns filtered fields))
+           (row-list
+            (if filtered
+                (openstack-list--raw-rows-to-list type filtered)
+              (let ((filter openstack-list--filter))
+                (list (openstack-list-message-row-create
+                       :key (list :message placeholder)
+                       :text (if (and filter (not (string-empty-p filter)))
+                                 (format "(no rows match %s)" filter)
+                               placeholder))))))
+           (same (equal row-list list-mode-rows)))
+      (setq-local openstack-list--count count)
+      (list-mode-set-rows row-list)
+      (when (and columns-changed same)
+        (list-mode-reprint))
+      (set-buffer-modified-p nil))))
 
 ;;; Row commands
 
 (defun openstack-list--id-at-point ()
   "Return the resource ID of the row at point, or nil."
   (declare (side-effect-free t))
-  (get-text-property (line-beginning-position) 'openstack-id))
+  (when-let* ((row (openstack-list--list-row-at-point)))
+    (openstack-list-row-id row)))
 
 (defun openstack-list--region-objects ()
   "Return the objects of the rows in the active region, in row order.
 The result holds the TYPE, ID and SOURCE lists of
-`openstack--object-at-point'.  A column of a row carries no
-property, so the function reads each line from its beginning.  A
-buffer that is not a collection buffer, and a buffer without an
-active region, answer nil, so a command falls back to the row at
-point.  Signal `user-error' when the region names no resource."
+`openstack--object-at-point'.  A buffer that is not a collection
+buffer, and a buffer without an active region, answer nil, so a
+command falls back to the row at point.  Signal `user-error' when
+the region names no resource."
   (when (and (derived-mode-p 'openstack-list-mode) (use-region-p))
     (let* ((start (save-excursion
                     (goto-char (region-beginning))
@@ -3449,21 +3411,33 @@ point.  Signal `user-error' when the region names no resource."
                              (= (point) (line-beginning-position)))
                     (forward-line -1))
                   (line-beginning-position)))
-           (default-type (openstack-resource-type-for-mode major-mode))
+           (seen (make-hash-table :test #'eq))
            objects)
       (save-excursion
         (goto-char start)
         (while (<= (point) end)
-          (when-let* ((id (get-text-property (point) 'openstack-id)))
-            (push (list (or (get-text-property (point) 'openstack-ref-type)
-                            default-type)
-                        id 'property)
-                  objects))
+          (when-let* ((row (openstack-list--list-row-at-point)))
+            (unless (gethash row seen)
+              (puthash row t seen)
+              (push (list (openstack-list-row-type row)
+                          (openstack-list-row-id row)
+                          'property)
+                    objects)))
           (forward-line 1)))
       (setq objects (nreverse objects))
       (when (null objects)
         (user-error "The region names no OpenStack resource"))
       objects)))
+
+(defun openstack-list--row-has-child-state-p (row)
+  "Return non-nil when ROW has a fetched or pending child answer."
+  (let ((table openstack-list--child-answers)
+        (parent-key (list-row-key row)))
+    (and (hash-table-p table)
+         (cl-some (lambda (child-type)
+                    (gethash (cons parent-key child-type) table))
+                  (openstack-list--child-types
+                   (openstack-list-row-type row))))))
 
 (defun openstack-list-toggle-expansion (&optional row)
   "Expand or collapse the row at point, or the row ROW.
@@ -3472,23 +3446,41 @@ definition names the type of this table as its parent, so the
 subnets and ports of a network open below the network row.  The
 child rows fetch through the asynchronous CLI layer and arrive
 alone, so a slow relation never blocks the table.  A child row
-collapses the row of its parent.
-
-`gr' reads the cloud again, so the child rows of an expanded row
-come with the new answer."
+collapses the row of its parent."
   (interactive nil openstack-list-mode)
-  (let* ((id (or row (openstack-list--id-at-point)))
-         (type (openstack-resource-type-for-mode major-mode)))
-    (unless id
+  (let ((row (cond ((openstack-list-row-p row) row)
+                   ((openstack-list--list-row-at-point)
+                    (openstack-list--list-row-at-point))
+                   (t nil))))
+    (unless row
       (user-error "No row at point"))
-    ;; A child row expands or collapses the row that shows it.
-    (when (and (hash-table-p openstack-list--row-parents)
-               (gethash id openstack-list--row-parents))
-      (setq id (gethash id openstack-list--row-parents)))
-    (unless (openstack-list--child-types type)
-      (user-error "The %ss hold no child rows" type))
-    (openstack-list--set-expanded id (not (openstack-list--expanded-p id)))
-    (openstack-list--redraw)))
+    (cond
+     ((openstack-list-row-parent-id row)
+      (let ((path (list-mode-key-path row)))
+        (unless (and path (> (length path) 1)
+                     (list-mode-goto-key-path (butlast path)))
+          (user-error "No row at point"))
+        (list-mode-collapse-row)))
+     ((null (openstack-list--child-types (openstack-list-row-type row)))
+      (user-error "The %ss hold no child rows"
+                  (openstack-list-row-type row)))
+     (t
+      (let ((path (list-mode-key-path row)))
+        (unless (and path (list-mode-goto-key-path path))
+          (user-error "No row at point")))
+      (when (and (not (list-row-expanded row))
+                 (not (openstack-list--row-has-child-state-p row)))
+        (list-mode-forget-children row))
+      (list-mode-toggle-row)))
+    (when (openstack-list--sync-columns)
+      (list-mode-reprint))))
+
+;;;###autoload
+(defun openstack-list-mouse-toggle (event)
+  "Expand or collapse the row under the mouse EVENT."
+  (interactive "e" openstack-list-mode)
+  (mouse-set-point event)
+  (openstack-list-toggle-expansion))
 
 ;;;###autoload
 (defun openstack-list-narrow (regexp)
@@ -3500,7 +3492,8 @@ filter makes no client call."
   (interactive
    (list (if current-prefix-arg
              ""
-           (read-regexp "Narrow to rows matching: "))))
+           (read-regexp "Narrow to rows matching: ")))
+   openstack-list-mode)
   (setq-local openstack-list--filter
               (and (not (string-empty-p regexp)) regexp))
   (openstack-list--redraw))
@@ -3521,10 +3514,11 @@ Name every row by its name field and its ID, so `imenu' and
     (save-excursion
       (goto-char (point-min))
       (while (not (eobp))
-        (when-let* ((id (get-text-property (point) 'openstack-id)))
-          (let* ((row (and (hash-table-p openstack-list--rows)
-                           (gethash id openstack-list--rows)))
-                 (name (and row (openstack--hash-field row "Name")))
+        (when-let* ((row (openstack-list--list-row-at-point)))
+          (let* ((id (openstack-list-row-id row))
+                 (data (openstack-list-row-data row))
+                 (name (and (hash-table-p data)
+                            (openstack--hash-field data "Name")))
                  (label (if (and (stringp name)
                                  (not (string-empty-p name))
                                  (not (equal name id)))
@@ -3539,26 +3533,27 @@ Name every row by its name field and its ID, so `imenu' and
 (defun openstack-list--mode-line ()
   "Return the status segment of the mode line for a collection buffer.
 Show the number of rows, the current sort order and the last fetch
-error.  The header line cannot carry them, because
-`tabulated-list-mode' uses it for the column labels."
+error.  The header line cannot carry them, because `list-mode' uses
+it for the column labels."
   (declare (side-effect-free t))
-  (concat " [" (number-to-string openstack-list--count)
-          " " openstack-list--noun "]"
-          (when openstack-list--scope
-            (format " [%s %s]"
-                    (plist-get openstack-list--scope :type)
-                    (plist-get openstack-list--scope :id)))
-          (when tabulated-list-sort-key
-            (format " [sort: %s %s]"
-                    (car tabulated-list-sort-key)
-                    (if (cdr tabulated-list-sort-key) "desc" "asc")))
-          (when (and openstack-list--filter
-                     (not (string-empty-p openstack-list--filter)))
-            (format " [match: %s]" openstack-list--filter))
-          (when openstack--last-error
-            (propertize (concat " [" (openstack--error-string
-                                      openstack--last-error) "]")
-                        'face 'openstack-error))))
+  (let ((sort (list-mode-sort-key)))
+    (concat " [" (number-to-string openstack-list--count)
+            " " openstack-list--noun "]"
+            (when openstack-list--scope
+              (format " [%s %s]"
+                      (plist-get openstack-list--scope :type)
+                      (plist-get openstack-list--scope :id)))
+            (when sort
+              (format " [sort: %s %s]"
+                      (car sort)
+                      (if (cdr sort) "desc" "asc")))
+            (when (and openstack-list--filter
+                       (not (string-empty-p openstack-list--filter)))
+              (format " [match: %s]" openstack-list--filter))
+            (when openstack--last-error
+              (propertize (concat " [" (openstack--error-string
+                                        openstack--last-error) "]")
+                          'face 'openstack-error)))))
 
 (defun openstack-list--display-error (_err)
   "Force a mode line redraw, which shows the last fetch error.
@@ -3570,11 +3565,13 @@ needed: `openstack-list--mode-line' reads `openstack--last-error'."
 
 (defvar-keymap openstack-list-mode-map
   :doc "Local keymap for `openstack-list-mode' buffers."
-  :parent tabulated-list-mode-map
+  :parent list-mode-map
   "RET" #'openstack-display-at-point
   "o" #'openstack-open-other-window
   "TAB" #'openstack-list-toggle-expansion
+  "<double-mouse-1>" #'openstack-list-mouse-toggle
   "<mouse-2>" #'openstack-mouse-display-at-point
+  "d" #'openstack-display-at-point
   "c" #'openstack-copy-id
   "%" #'openstack-list-narrow
   "W" #'openstack-list-widen
@@ -3592,12 +3589,12 @@ needed: `openstack-list--mode-line' reads `openstack--last-error'."
             #'openstack-go-to-parent)
 
 ;;;###autoload
-(define-derived-mode openstack-list-mode tabulated-list-mode "OpenStack List"
+(define-derived-mode openstack-list-mode list-mode "OpenStack List"
   "Display a collection of OpenStack resources as a table.
 This is the base mode for the resource list modes, which derive
-from it.  It derives from `tabulated-list-mode', so the table gets
-a clickable column header, per-column sorting, column resizing and
-point keeping across refreshes.
+from it.  It derives from `list-mode', so the table gets row
+objects, clickable column headers, per-column sorting, column
+resizing, child expansion and point keeping across refreshes.
 
 A derived mode sets `openstack-fetch-function' and
 `openstack-render-function' to its resource's functions, and
@@ -3622,12 +3619,18 @@ holds the column labels."
               #'openstack-list--display-error)
   (setq-local openstack-list--noun "rows")
   (setq-local openstack-list--count 0)
-  (setq-local openstack-list--rows nil)
-  (setq-local tabulated-list-padding 0)
-  (setq-local tabulated-list-sort-key nil)
-  (setq-local tabulated-list-printer #'openstack-list--print-entry)
+  (setq-local openstack-list--fields nil)
+  (setq-local openstack-list--display-rows nil)
+  (setq-local openstack-list--column-layout nil)
+  (setq-local openstack-list--bookmark-sort nil)
+  (setq-local openstack-list--child-answers nil)
+  (setq-local openstack-list--children-dropped nil)
+  (setq-local list-mode-refresh-function #'openstack--refresh)
+  (setq-local list-mode-stale-function #'openstack--buffer-stale-p)
+  (setq-local list-mode-indent
+              (max openstack-list-expand-indent 0))
+  (setq-local truncate-lines t)
   (setq-local imenu-create-index-function #'openstack-list--imenu-index)
-  ;; A collection bookmarks its type, scope, arguments and sort key.
   (setq-local bookmark-make-record-function
               #'openstack-list--bookmark-make-record)
   (setq-local mode-line-format
@@ -3635,7 +3638,6 @@ holds the column labels."
                       '((:eval (openstack-list--mode-line)))))
   (hl-line-mode 1))
 
-
 ;;; Resource definitions
 
 ;; The registry lives in openstack-data.el, which this file requires:
@@ -3866,8 +3868,9 @@ every remaining field of ROWS follows, sorted by name."
        (defun ,list-render (_id data)
          ,(openstack-define-resource--doc "Insert the table of %s DATA into the current buffer.
 DATA is the parsed `openstack %s list' JSON, a list of hash tables.
-The columns come from `%s', padded to the widest cell in each
-column.  This is the value of `openstack-render-function' in `%s'."
+The columns come from `%s' and are rendered by `list-mode' in the
+current collection buffer.  This is the value of
+`openstack-render-function' in `%s'."
                   noun cli list-fields-var list-mode)
          (openstack-list-render ,(openstack-define-resource--doc "(no %s)" noun) data
                                 ,list-fields-var))
@@ -3907,9 +3910,9 @@ ignores the prefix argument."
        (define-derived-mode ,list-mode openstack-list-mode
          ,(openstack-define-resource--doc "OpenStack %s" plural)
          ,(openstack-define-resource--doc "Major mode for listing OpenStack %s.
-Derives from `openstack-list-mode', a `tabulated-list-mode' for
-OpenStack collections, so the table has a clickable column header,
-per-column sorting and column resizing.  The buffer has no resource
+Derives from `openstack-list-mode', a `list-mode' for OpenStack
+collections, so the table has a clickable column header, per-column
+sorting, column resizing and child expansion.  The buffer has no resource
 ID and the ID commands do not apply.  The %s are fetched with
 `openstack %s list' through the asynchronous CLI layer; RET or
 `mouse-2' on a row opens the %s's show buffer (`%s').  The mode is

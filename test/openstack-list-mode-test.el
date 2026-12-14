@@ -85,16 +85,17 @@ The columns come from `openstack-list-test--fields'."
       (list (cons "id" "lb-b") (cons "vip_address" "10.0.0.20"))
       (list (cons "id" "lb-a") (cons "vip_address" "10.0.0.10")))
      '("id" "vip_address"))
-    (tabulated-list-sort 1)
+    (list-mode-set-sort "Vip Address")
     (goto-char (point-min))
-    (should (equal (tabulated-list-get-id) "lb-a"))
-    (should (equal (car tabulated-list-sort-key) "Vip Address"))))
+    (should (equal (openstack-list--id-at-point) "lb-a"))
+    (should (equal (car (list-mode-sort-key)) "Vip Address"))))
 
-(ert-deftest openstack-list-mode-is-tabulated ()
-  "The collection base mode derives from `tabulated-list-mode'."
+(ert-deftest openstack-list-mode-is-list-mode ()
+  "The collection base mode derives from `list-mode'."
   (with-temp-buffer
     (openstack-list-mode)
     (should (derived-mode-p 'openstack-list-mode))
+    (should (derived-mode-p 'list-mode))
     (should (derived-mode-p 'tabulated-list-mode))
     ;; A collection has no resource ID, and the renderer owns the buffer.
     (should openstack-collection)
@@ -106,8 +107,9 @@ The columns come from `openstack-list-test--fields'."
     ;; The refresh pipeline of `openstack-mode' still drives the buffer.
     (should (eq revert-buffer-function #'openstack--revert-buffer))
     (should (eq buffer-stale-function #'openstack--buffer-stale-p))
-    (should (eq tabulated-list-printer #'openstack-list--print-entry))
-    (should (null tabulated-list-sort-key))))
+    (should (eq list-mode-refresh-function #'openstack--refresh))
+    (should (eq list-mode-stale-function #'openstack--buffer-stale-p))
+    (should (null (list-mode-sort-key)))))
 
 (ert-deftest openstack-list-mode-keymap ()
   "RET, `mouse-2', `o', `c', `J', `w', `%' and `W' act on the table."
@@ -118,11 +120,21 @@ The columns come from `openstack-list-test--fields'."
                          (cons (kbd "J") #'openstack-json-view)
                          (cons (kbd "w") #'openstack-open-web)
                          (cons (kbd "%") #'openstack-list-narrow)
-                         (cons (kbd "W") #'openstack-list-widen)))
+                         (cons (kbd "W") #'openstack-list-widen)
+                         (cons (kbd "TAB") #'openstack-list-toggle-expansion)))
     (should (eq (lookup-key openstack-list-mode-map (car binding))
                 (cdr binding))))
   (should (eq (lookup-key openstack-list-mode-map (kbd "S"))
-              #'tabulated-list-sort)))
+              #'list-mode-sort)))
+
+(ert-deftest openstack-list-mode-map-inherits-list-mode ()
+  "The collection mode inherits the row commands of `list-mode'."
+  (with-temp-buffer
+    (openstack-list-mode)
+    (should (eq (lookup-key openstack-list-mode-map (kbd "{"))
+                #'list-mode-narrow-column))
+    (should (eq (lookup-key openstack-list-mode-map (kbd "}"))
+                #'list-mode-widen-column))))
 
 ;;; Bookmarks
 
@@ -134,7 +146,9 @@ The columns come from `openstack-list-test--fields'."
                 '(:type "project" :id "proj-1"
                   :arguments ("--project" "proj-1")))
     (setq-local openstack-list--prefix-arguments '("--all"))
-    (setq-local tabulated-list-sort-key '("Name" . t))
+    (setq-local list-mode-default-sort-key '("Name" . t))
+    (setq-local list-mode-columns [("Name" 6 t)])
+    (list-mode-init)
     (let ((record (openstack-list--bookmark-make-record)))
       (should (equal (car record) "Servers ::OpenStack list"))
       (should (equal (bookmark-prop-get record 'openstack-list-type)
@@ -159,6 +173,8 @@ The columns come from `openstack-list-test--fields'."
                    (lambda (arg scope)
                      (setq seen (list arg scope))
                      buffer)))
+          (with-current-buffer buffer
+            (openstack-server-list-mode))
           (openstack-list-bookmark-jump
            `(("Servers ::OpenStack list")
              (openstack-list-type . "server")
@@ -168,8 +184,48 @@ The columns come from `openstack-list-test--fields'."
              (handler . openstack-list-bookmark-jump))))
         (should (equal seen '(t (:type "project" :id "proj-1"))))
         (with-current-buffer buffer
-          (should (equal tabulated-list-sort-key '("Name" . t)))))
+          (should (equal openstack-list--bookmark-sort '("Name" . t)))
+          (should (equal list-mode-default-sort-key '("Name" . t)))))
       (kill-buffer buffer)))
+
+(ert-deftest openstack-list-bookmark-jump-restores-live-sort ()
+  "A jump restores the sort of an initialized table."
+  (let ((buffer (generate-new-buffer " *openstack-list-bookmark-live*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'openstack-server-list-display)
+                   (lambda (&rest _arguments) buffer)))
+          (with-current-buffer buffer
+            (openstack-server-list-mode)
+            (setq-local list-mode-columns [("Name" 6 t)])
+            (list-mode-init))
+          (openstack-list-bookmark-jump
+           `(("Servers")
+             (openstack-list-type . "server")
+             (openstack-list-sort-key . ("Name" . t))
+             (handler . openstack-list-bookmark-jump)))
+          (with-current-buffer buffer
+            (should (equal (list-mode-sort-key) '("Name" . t)))))
+      (kill-buffer buffer))))
+
+(ert-deftest openstack-list-bookmark-jump-clears-live-sort ()
+  "A bookmark without a sort restores the original order."
+  (let ((buffer (generate-new-buffer " *openstack-list-bookmark-live*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'openstack-server-list-display)
+                   (lambda (&rest _arguments) buffer)))
+          (with-current-buffer buffer
+            (openstack-server-list-mode)
+            (setq-local list-mode-columns [("Name" 6 t)])
+            (list-mode-init)
+            (list-mode-set-sort "Name" t))
+          (openstack-list-bookmark-jump
+           `(("Servers")
+             (openstack-list-type . "server")
+             (openstack-list-sort-key)
+             (handler . openstack-list-bookmark-jump)))
+          (with-current-buffer buffer
+            (should-not (list-mode-sort-key))))
+      (kill-buffer buffer))))
 
 (ert-deftest openstack-list-bookmark-jump-unknown-type ()
   "A bookmark of an unregistered type signals a `user-error'."
@@ -222,7 +278,8 @@ The filter reads every field of a row, not just the shown columns."
                   openstack--last-data data)
       (openstack-list-render "(no servers)" data '("ID" "Name"))
       (openstack-list-narrow "zzz")
-      (should (equal (buffer-string) "(no rows match zzz)\n"))
+      (should (equal (string-trim (buffer-string))
+                     "(no rows match zzz)"))
       (should (equal openstack-list--count 0)))))
 
 (ert-deftest openstack-list-filter-survives-a-refresh ()
@@ -256,11 +313,14 @@ The filter reads every field of a row, not just the shown columns."
      (openstack-list-test--rows
       '(("ID" . "id-1") ("Name" . "web-1") ("Size" . "9"))
       '(("ID" . "id-2") ("Name" . "web-2") ("Size" . "10"))))
-    (should (equal (buffer-string)
-                   (concat "id-1 web-1    9\n"
-                           "id-2 web-2   10\n")))
+    (let ((lines (split-string (buffer-string) "\n" t)))
+      (should (= (length lines) 2))
+      (should (string-match-p "^id-1 +web-1 +9$"
+                              (string-trim-right (nth 0 lines))))
+      (should (string-match-p "^id-2 +web-2 +10$"
+                              (string-trim-right (nth 1 lines)))))
     (should (equal openstack-list--count 2))
-    (should (equal (tabulated-list-get-id) "id-1"))
+    (should (equal (openstack-list--id-at-point) "id-1"))
     (should (string-match-p "\\[2 rows\\]"
                             (openstack-list--mode-line)))))
 
@@ -269,15 +329,13 @@ The filter reads every field of a row, not just the shown columns."
   (with-temp-buffer
     (openstack-list-mode)
     (openstack-list-test--render nil)
-    (should (equal (buffer-string) "(no rows)\n"))
+    (should (equal (string-trim (buffer-string)) "(no rows)"))
     (should (equal openstack-list--count 0))
     (should (string-match-p "\\[0 rows\\]"
                             (openstack-list--mode-line)))))
 
-(ert-deftest openstack-list-render-rows-are-buttons ()
-  "A row is one text button that names its resource in the tooltip.
-The mouse face comes from the button type, so the properties of a
-row stop before its newline and the runs of two rows never join."
+(ert-deftest openstack-list-render-rows-are-row-objects ()
+  "A row carries its resource on the line and its tooltip."
   (with-temp-buffer
     (openstack-list-mode)
     (openstack-list-test--render
@@ -285,12 +343,16 @@ row stop before its newline and the runs of two rows never join."
       '(("ID" . "id-1") ("Name" . "web-1") ("Size" . "9"))
       '(("ID" . "id-2") ("Name" . "web-2") ("Size" . "10"))))
     (goto-char (point-min))
-    (should (get-text-property (point) 'button))
-    (should (eq (button-type (point)) 'openstack-object))
+    (let ((row (list-mode-row-at-point)))
+      (should (openstack-list-row-p row))
+      (should (equal (openstack-list-row-id row) "id-1")))
+    (should (equal (get-text-property (point) 'openstack-id) "id-1"))
     (should (equal (get-text-property (point) 'help-echo)
                    "Open web-1 (id-1)"))
     (should (eq (get-text-property (point) 'mouse-face) 'highlight))
-    ;; The newline of a row keeps no button, so the rows stay apart.
+    (should (equal (openstack--object-at-point)
+                   '(nil "id-1" property)))
+    ;; The newline of a row keeps no mouse face, so rows stay apart.
     (should (null (get-text-property (line-end-position) 'mouse-face)))
     (forward-line 1)
     (should (equal (get-text-property (point) 'help-echo)
@@ -308,9 +370,9 @@ row stop before its newline and the runs of two rows never join."
                      '(("ID" . "id-1") ("Name" . "web-1") ("Size" . "9")))))
       (openstack-list-test--render first)
       (forward-line 1)
-      (should (equal (tabulated-list-get-id) "id-2"))
+      (should (equal (openstack-list--id-at-point) "id-2"))
       (openstack-list-test--render reversed)
-      (should (equal (tabulated-list-get-id) "id-2")))))
+      (should (equal (openstack-list--id-at-point) "id-2")))))
 
 (defun openstack-list-test--many-rows (count status)
   "Return COUNT rows with a distinct ID and the given STATUS."
@@ -389,135 +451,88 @@ stays in the thousands, the scan reaches millions."
 ;;; Sorting
 
 (ert-deftest openstack-list-sort-reorders-and-flips ()
-  "Sorting by a column reorders the rows, and a second sort flips them."
+  "A list-mode sort reorders the rows, and a second sort flips them."
   (with-temp-buffer
     (openstack-list-mode)
     (openstack-list-test--render
      (openstack-list-test--rows
       '(("ID" . "id-1") ("Name" . "web-b") ("Size" . "9"))
       '(("ID" . "id-2") ("Name" . "web-a") ("Size" . "10"))))
-    ;; Column N in `tabulated-list-sort' counts from zero.
-    (tabulated-list-sort 1)
+    (list-mode-set-sort "Name")
     (goto-char (point-min))
-    (should (equal (tabulated-list-get-id) "id-2"))
-    (should (null (cdr tabulated-list-sort-key)))
-    (tabulated-list-sort 1)
+    (should (equal (openstack-list--id-at-point) "id-2"))
+    (should (null (cdr (list-mode-sort-key))))
+    (list-mode-set-sort "Name" t)
     (goto-char (point-min))
-    (should (equal (tabulated-list-get-id) "id-1"))
-    (should (cdr tabulated-list-sort-key))))
+    (should (equal (openstack-list--id-at-point) "id-1"))
+    (should (cdr (list-mode-sort-key)))))
 
 (ert-deftest openstack-list-sort-is-typed ()
   "A numeric column sorts as numbers, not as printed strings."
   (let* ((rows (openstack-list-test--rows
                 '(("ID" . "id-1") ("Size" . "9"))
                 '(("ID" . "id-2") ("Size" . "10"))))
-         (openstack-list--rows (openstack-list--row-index rows))
-         (sorter (openstack-list--sorter "Size")))
-    (should (funcall sorter '("id-1") '("id-2")))
-    (should-not (funcall sorter '("id-2") '("id-1"))))
-  ;; Rows without a value sort last, in both directions.
+         (sorter (openstack-list--sorter "Size"))
+         (row-a (car (openstack-list--raw-rows-to-list "server"
+                                                        (list (car rows)))))
+         (row-b (car (openstack-list--raw-rows-to-list "server"
+                                                        (list (cadr rows))))))
+    (should (funcall sorter row-a row-b))
+    (should-not (funcall sorter row-b row-a)))
+  ;; Rows without a value sort last.
   (let* ((rows (openstack-list-test--rows
                 '(("ID" . "id-1"))
                 '(("ID" . "id-2") ("Size" . "10"))))
-         (openstack-list--rows (openstack-list--row-index rows))
-         (sorter (openstack-list--sorter "Size")))
-    (should (funcall sorter '("id-2") '("id-1")))
-    (should-not (funcall sorter '("id-1") '("id-2")))))
+         (sorter (openstack-list--sorter "Size"))
+         (row-a (car (openstack-list--raw-rows-to-list "server"
+                                                        (list (car rows)))))
+         (row-b (car (openstack-list--raw-rows-to-list "server"
+                                                        (list (cadr rows))))))
+    (should (funcall sorter row-b row-a))
+    (should-not (funcall sorter row-a row-b))))
 
 (ert-deftest openstack-list-numeric-column-right-aligns ()
   "A column whose values all hold numbers is right-aligned."
   (let* ((rows (openstack-list-test--rows
                 '(("ID" . "id-1") ("Size" . "9"))
                 '(("ID" . "id-2") ("Size" . "10"))))
-         (format (openstack-list--format rows '("ID" "Size"))))
+         (specs (openstack-list--column-specs '("ID" "Size") rows)))
     (should (openstack-list--numeric-column-p rows "Size"))
     (should-not (openstack-list--numeric-column-p rows "ID"))
-    (should (plist-get (nthcdr 3 (aref format 1)) :right-align))
-    (should-not (plist-get (nthcdr 3 (aref format 0)) :right-align))))
+    (should (plist-get (nthcdr 3 (aref specs 1)) :right-align))
+    (should-not (plist-get (nthcdr 3 (aref specs 0)) :right-align))
+    (should (equal (plist-get (nthcdr 3 (aref specs 0)) :openstack-field)
+                   "ID"))))
 
-;;; Column widths
-
-(ert-deftest openstack-list-widths-fit-the-window ()
-  "Fit widths keep every column readable and the total within the window."
-  (let ((wide (openstack-list--fit-widths '(40 30 20) 40)))
-    (should (<= (apply #'+ wide) 40))
-    (should (cl-every (lambda (width)
-                        (>= width openstack-list-min-column-width))
-                      wide))
-    ;; The widest column gives up the space first.
-    (should (< (nth 0 wide) 40)))
-  ;; Widths that fit stay untouched.
-  (should (equal (openstack-list--fit-widths '(4 5 6) 100) '(4 5 6))))
+;;; Column fitting
 
 (ert-deftest openstack-list-long-cells-stay-on-one-line ()
-  "A long cell keeps the line short: widths fit the window, text does not wrap."
+  "A long cell keeps the line short: `list-mode' fits the columns."
   (with-temp-buffer
     (openstack-list-mode)
-    ;; The mode truncates long display lines instead of wrapping them.
     (should truncate-lines)
-    (cl-letf (((symbol-function 'openstack-list--available-width)
-               (lambda (_columns &optional _window) 40)))
-      (openstack-list-test--render
-       (openstack-list-test--rows
-        (list (cons "ID" "id-1")
-              (cons "Name" (make-string 200 ?a))
-              (cons "Size" "9")))))
+    (openstack-list-test--render
+     (openstack-list-test--rows
+      (list (cons "ID" "id-1")
+            (cons "Name" (make-string 200 ?a))
+            (cons "Size" "9"))))
     (should (equal (count-lines (point-min) (point-max)) 1))
-    ;; The long column took the window budget, not its full 200 characters.
-    (should (<= (nth 1 (aref tabulated-list-format 1)) 40))))
+    (should (<= (nth 1 (aref tabulated-list-format 1))
+                (window-body-width)))))
 
-(ert-deftest openstack-list-widths-keep-column-labels ()
-  "A fitted column keeps the whole of its label."
-  ;; The label of the first column sets its floor, so the column gives
-  ;; up its space before it cuts its own name.
-  (let ((fitted (openstack-list--fit-widths '(40 30 20) 40 '(20 6 6))))
-    (should (<= (apply #'+ fitted) 40))
-    (should (>= (nth 0 fitted) 20)))
-  (let* ((rows (openstack-list-test--rows
-                (list (cons "Availability Zone" "nova")
-                      (cons "Name" "web-1"))))
-         (format
-          (cl-letf (((symbol-function 'openstack-list--available-width)
-                     (lambda (_columns &optional _window) 14)))
-            (openstack-list--format rows '("Availability Zone" "Name")))))
-    (should (>= (nth 1 (aref format 0)) 17))))
-
-(ert-deftest openstack-list-render-records-the-budget ()
-  "A render keeps the column budget of its window."
-  (with-temp-buffer
-    (openstack-list-mode)
-    (cl-letf (((symbol-function 'openstack-list--available-width)
-               (lambda (_columns &optional _window) 40)))
-      (openstack-list-test--render
-       (openstack-list-test--rows
-        (list (cons "ID" "id-1") (cons "Name" "web-1")))))
-    (should (equal openstack-list--fit-width 40))))
-
-(ert-deftest openstack-list-refit-follows-the-window-width ()
-  "A resize repaints only when the column budget changed."
-  (with-temp-buffer
-    (openstack-list-mode)
-    (let ((calls 0)
-          (budget 100))
-      (setq-local openstack-render-function
-                  (lambda (&rest _arguments) (setq calls (1+ calls))))
-      (setq-local openstack--rendered t)
-      (setq-local openstack--last-data (list (make-hash-table :test #'equal)))
-      (setq-local tabulated-list-format [("ID" 4 nil)])
-      (cl-letf (((symbol-function 'openstack-list--available-width)
-                 (lambda (_columns &optional _window) budget)))
-        (setq-local openstack-list--fit-width budget)
-        ;; A frame event that keeps the width asks for no reprint.
-        (should-not (openstack-list--refit-needed-p (selected-window)))
-        (openstack-list--schedule-refit)
-        (openstack-list--run-refits)
-        (should (= calls 0))
-        ;; A narrower window repaints once.
-        (setq budget 20)
-        (should (openstack-list--refit-needed-p (selected-window)))
-        (openstack-list--schedule-refit)
-        (openstack-list--run-refits)
-        (should (= calls 1))))))
+(ert-deftest openstack-list-columns-keep-labels-and-floors ()
+  "Every column declares the label width floor of `list-mode'."
+  (let ((specs (openstack-list--column-specs
+                '("Availability Zone" "Name")
+                (openstack-list-test--rows
+                 (list (cons "Availability Zone" "nova")
+                       (cons "Name" "web-1"))))))
+    (should (equal (car (aref specs 0)) "Availability Zone"))
+    (should (>= (plist-get (nthcdr 3 (aref specs 0)) :min-width)
+                openstack-list-min-column-width))
+    (should (zerop (nth 1 (aref specs 0))))
+    (should (>= (nth 1 (aref specs 1))
+                openstack-list-min-column-width))))
 
 ;;; Status display
 
@@ -637,7 +652,7 @@ answer."
   "Return subnet list rows for the expansion tests."
   (openstack-list-test--rows
    '(("ID" . "snet-1") ("Name" . "web-subnet") ("Network" . "provider")
-     ("Subnet" . "10.0.0.0/24"))))
+     ("Subnet" . "10.0.0.0/24") ("Alpha" . "early") ("Zebra" . "late"))))
 
 (defun openstack-list-test--ports ()
   "Return port list rows for the expansion tests."
@@ -697,8 +712,14 @@ shows its CIDR beside the columns of the network table."
     (let ((line (openstack-list-test--line-of "^  snet-1")))
       (should (string-prefix-p "  snet-1" line))
       (should (string-match-p "web-subnet" line))
-      (should (string-match-p "10\\.0\\.0\\.0/24" line)))
+      (should (string-match-p "10\\.0\\.0\\.0/24" line))
+      (should (string-match-p "early" line))
+      (should (string-match-p "late" line)))
     (should (openstack-list-test--line-of "^  port-1"))
+    (let ((header (prin1-to-string header-line-format)))
+      (should (string-match-p "Subnet" header))
+      (should (string-match-p "Alpha" header))
+      (should (string-match-p "Zebra" header)))
     ;; The other row stays closed, and the count speaks of the parents.
     (should (equal (count-matches "^net-" (point-min) (point-max)) 2))
     (should (equal openstack-list--count 2))))
@@ -724,8 +745,13 @@ shows its CIDR beside the columns of the network table."
     (openstack-list-test--deliver-children)
     (goto-char (point-min))
     (should (re-search-forward "^  snet-1" nil t))
-    (should (equal (get-text-property (point) 'openstack-id) "snet-1"))
-    (should (equal (get-text-property (point) 'openstack-ref-type) "subnet"))
+    (let ((row (list-mode-row-at-point)))
+      (should (openstack-list-row-p row))
+      (should (equal (openstack-list-row-id row) "snet-1"))
+      (should (equal (openstack-list-row-type row) "subnet"))
+      (should (equal (openstack-list-row-parent-id row) "net-1")))
+    (should (equal (openstack--object-at-point)
+                   '("subnet" "snet-1" property)))
     (let ((shown nil))
       (cl-letf (((symbol-function 'openstack-subnet-display)
                  (lambda (id) (setq shown id))))
@@ -748,18 +774,16 @@ shows its CIDR beside the columns of the network table."
     (openstack-list-toggle-expansion)
     (openstack-list-test--deliver-children)
     ;; Sort by name, so the private network comes first.
-    (tabulated-list-sort 1)
-    (let ((lines (split-string (buffer-string) "\n" t))
-          (parent nil))
-      (dolist (line lines)
-        (cond ((string-prefix-p "net-1" line) (setq parent "net-1"))
-              ((string-prefix-p "net-2" line) (setq parent "net-2"))
-              ((string-prefix-p "  " line)
-               (should (equal parent "net-1"))))))
-    (should (string-prefix-p "net-2"
-                             (car (split-string (buffer-string) "\n" t))))
-    (should (equal (gethash "snet-1" openstack-list--row-parents) "net-1"))
-    (should (equal (gethash "port-1" openstack-list--row-parents) "net-1"))))
+    (list-mode-set-sort "Name")
+    (let ((visible (list-mode-visible-rows)))
+      (should (equal (mapcar (lambda (pair)
+                               (openstack-list-row-id (car pair)))
+                             visible)
+                     '("net-2" "net-1" "port-1" "snet-1")))
+      (should (equal (mapcar #'cdr visible) '(0 0 1 1)))
+      (dolist (pair visible)
+        (when (openstack-list-row-parent-id (car pair))
+          (should (equal (openstack-list-row-parent-id (car pair)) "net-1")))))))
 
 (ert-deftest openstack-list-expansion-needs-a-child-type ()
   "A table of a type that owns no resource signals a user-error."
@@ -774,13 +798,152 @@ shows its CIDR beside the columns of the network table."
     (goto-char (point-min))
     (should-error (openstack-list-toggle-expansion) :type 'user-error)))
 
+(ert-deftest openstack-list-filter-keeps-expanded-children ()
+  "Narrowing and widening keep the fetched child rows."
+  (openstack-list-test--with-network-table
+    (openstack-list-toggle-expansion)
+    (openstack-list-test--deliver-children)
+    (openstack-list-narrow "private")
+    (should (openstack-list-test--line-of "^net-2"))
+    (should-not (openstack-list-test--line-of "^  snet-1"))
+    (openstack-list-widen)
+    (should (openstack-list-test--line-of "^  snet-1"))
+    (should (string-match-p "10\\.0\\.0\\.0/24"
+                            (openstack-list-test--line-of "^  snet-1")))
+    (should-not calls)))
+
+(ert-deftest openstack-list-child-answer-after-refresh-is-dropped ()
+  "A child answer that arrives after a refresh changes no table."
+  (openstack-list-test--with-network-table
+    (openstack-list-toggle-expansion)
+    (let ((stale-calls calls))
+      (setq-local openstack-fetch-function (lambda (&rest _arguments) nil))
+      (openstack--refresh)
+      (setq calls nil)
+      (while stale-calls
+        (let ((call (pop stale-calls)))
+          (funcall (nth 2 call)
+                   (pcase (nth 0 call)
+                     ("subnet" (openstack-list-test--subnets))
+                     ("port" (openstack-list-test--ports))))))
+      (should-not (openstack-list-test--line-of "^  snet-1"))
+      (should-not openstack-list--child-answers))))
+
+(ert-deftest openstack-list-column-fields-dedupe-by-normalized-name ()
+  "Column union merges casing and underscore variants."
+  (should (equal (openstack-list--dedupe-fields
+                  '("ID" "id" "Name" "name" "vip_address" "vip address"))
+                 '("ID" "Name" "vip_address"))))
+
+(ert-deftest openstack-list-expansion-refetches-after-refresh ()
+  "An expanded row fetches again after a refresh dropped its answer."
+  (openstack-list-test--with-network-table
+    (openstack-list-toggle-expansion)
+    (openstack-list-test--deliver-children)
+    (setq-local openstack-list--child-answers nil)
+    (openstack-list-toggle-expansion)
+    (should-not (openstack-list-test--line-of "^  snet-1"))
+    (openstack-list-toggle-expansion)
+    (should (string-match-p "loading" (buffer-string)))
+    (should (equal (mapcar (lambda (call) (nth 0 call)) calls)
+                   '("port" "subnet")))))
+
+(ert-deftest openstack-list-refresh-refetches-expanded-equal-rows ()
+  "An equal top-level refresh re-fetches the expanded child rows."
+  (openstack-list-test--with-network-table
+    (openstack-list-toggle-expansion)
+    (setq calls nil)
+    (let (success)
+      (setq-local openstack-fetch-function
+                  (lambda (_id success-fn _error-fn)
+                    (setq success success-fn)))
+      (openstack--refresh)
+      (should-not openstack-list--child-answers)
+      (funcall success (openstack-list-test--networks))
+      (should (equal (mapcar (lambda (call) (nth 0 call)) calls)
+                     '("port" "subnet"))))))
+
+(ert-deftest openstack-list-refresh-error-restarts-expanded-children ()
+  "A failed top-level refresh keeps expanded child fetches alive."
+  (openstack-list-test--with-network-table
+    (openstack-list-toggle-expansion)
+    (setq calls nil)
+    (let (failure)
+      (setq-local openstack-fetch-function
+                  (lambda (_id _success error-fn)
+                    (setq failure error-fn)))
+      (openstack--refresh)
+      (funcall failure '(error "Top level failed"))
+      (should (equal (mapcar (lambda (call) (nth 0 call)) calls)
+                     '("port" "subnet"))))))
+
+(ert-deftest openstack-list-loading-row-commands-use-parent ()
+  "The loading line resolves to the row that owns the fetch."
+  (openstack-list-test--with-network-table
+    (openstack-list-toggle-expansion)
+    (goto-char (point-min))
+    (should (re-search-forward "loading" nil t))
+    (goto-char (match-beginning 0))
+    (let ((kill-ring nil)
+          (kill-ring-yank-pointer nil)
+          (shown nil))
+      (openstack-copy-id)
+      (should (equal (car kill-ring) "net-1"))
+      (cl-letf (((symbol-function 'openstack-network-display)
+                 (lambda (id) (setq shown id))))
+        (openstack-display-at-point))
+      (should (equal shown "net-1")))
+    (openstack-list-toggle-expansion)
+    (should-not (string-match-p "loading" (buffer-string)))))
+
+(ert-deftest openstack-list-toggle-expansion-honors-row-argument ()
+  "Passing a row toggles that row, not the row at point."
+  (openstack-list-test--with-network-table
+    (let ((row (list-mode-find-row '("network" "net-2"))))
+      (goto-char (point-min))
+      (openstack-list-toggle-expansion row))
+    (should (equal (mapcar (lambda (call) (list (nth 0 call) (nth 1 call)))
+                           (reverse calls))
+                   '(("subnet" ("--network" "net-2"))
+                     ("port" ("--network" "net-2")))))))
+
+(ert-deftest openstack-list-sort-reset-survives-column-rebuild ()
+  "A reset sort stays reset when child columns are added."
+  (openstack-list-test--with-network-table
+    (list-mode-set-sort "Name")
+    (should (equal (car (list-mode-sort-key)) "Name"))
+    (list-mode-set-sort nil)
+    (should-not (list-mode-sort-key))
+    (openstack-list-toggle-expansion)
+    (should-not (list-mode-sort-key))
+    (goto-char (point-min))
+    (should (equal (openstack-list--id-at-point) "net-1"))))
+
+(ert-deftest openstack-list-column-widths-survive-column-rebuild ()
+  "Manual column width deltas survive a child column rebuild."
+  (openstack-list-test--with-network-table
+    (goto-char (point-min))
+    (search-forward "provider")
+    (goto-char (match-beginning 0))
+    (list-mode-narrow-column)
+    (let ((delta (and (bound-and-true-p list-mode--width-deltas)
+                      (alist-get "Name" list-mode--width-deltas
+                                 nil nil #'equal))))
+      (should (integerp delta))
+      (goto-char (point-min))
+      (openstack-list-toggle-expansion)
+      (should (equal (alist-get "Name" list-mode--width-deltas
+                                nil nil #'equal)
+                     delta)))))
+
 (ert-deftest openstack-list-refresh-drops-the-child-answers ()
   "A refresh forgets the child rows, so an expanded row reads again."
   (with-temp-buffer
     (openstack-network-list-mode)
     (setq-local openstack-list--child-answers
                 (let ((table (make-hash-table :test #'equal)))
-                  (puthash '("subnet" . "net-1") (list :state 'done)
+                  (puthash '(("network" "net-1") . "subnet")
+                           (list :state 'done :token (list nil))
                            table)
                   table))
     (setq-local openstack-fetch-function (lambda (&rest _) nil))

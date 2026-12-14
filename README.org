@@ -24,6 +24,7 @@ New here? Start with [[*Quick start][Quick start]].
 * Requirements
 
 - [[https://www.gnu.org/software/emacs/][Emacs]] 31.1 or newer.
+- [[https://github.com/nagy/emacs-list-mode][list-mode]] 0.1.0 or newer.
 - [[https://github.com/magit/magit-section][magit-section]] 3.0.0 or newer.
 - =python-openstackclient= for access to a real cloud.
 - Standard OpenStack credentials, usually from an OpenRC file or environment variables.
@@ -144,7 +145,7 @@ Both kinds of buffer fetch asynchronously, so the client does not block Emacs.
 ** The resource at point
 
 A command that acts on one resource uses the same lookup rule in a show buffer, a list row, and an ordinary buffer.
-It reads the =openstack-id= text property first, the display buffer's identity second, and an OpenStack URL at point third.
+It reads the collection row object or the =openstack-id= text property first, the display buffer's identity second, and an OpenStack URL at point third.
 The property also carries the resource type, so =RET= on a subnet reference opens a subnet and =w= opens the subnet's dashboard page.
 The same rule serves =openstack-copy-id=, =openstack-open-web=, and =openstack-display-at-point=.
 
@@ -180,7 +181,8 @@ Run =M-x openstack-read-refresh= first when the resource is missing.
 
 ** Use list buffers
 
-Every list mode derives from =openstack-list-mode=, which derives from =tabulated-list-mode=.
+Every list mode derives from =openstack-list-mode=, which derives from =list-mode=.
+The row type is =openstack-list-row=, and each row answers the =list-mode= row protocol.
 The common keys are:
 
 | Key              | Action                                           |
@@ -199,8 +201,8 @@ The common keys are:
 | =q=              | Bury the list buffer                             |
 
 The command behind =o= is =openstack-open-other-window=, and the command behind =TAB= is =openstack-list-toggle-expansion=.
-Rows are text buttons of type =openstack-object=.
-A tooltip names the resource, =C-h .= describes the button, and a left click keeps the row selection.
+Rows are =openstack-list-row= objects, and the row protocol supplies their cells, visit action, tooltip and child rows.
+A tooltip names the resource, and a left click keeps the row selection.
 
 A header click sorts the clicked column, and a second click reverses the direction.
 Columns fit the window and never shrink below their labels.
@@ -459,7 +461,7 @@ For example, =openstack-server-fields= controls the leading fields of a server a
 ** xref, URLs, and completion
 
 The xref backend makes =M-.= open the resource whose ID sits at point in any buffer, such as a log line, a mail, an Org document, or a rendered field.
-It reads the =openstack-id= text property first and a UUID under point second.
+It reads a collection row object or the =openstack-id= text property first and a UUID under point second.
 Enable it with:
 
 #+begin_src elisp

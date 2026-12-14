@@ -178,7 +178,11 @@ commands of an OpenStack buffer and `M-x' can hide them elsewhere."
                    (openstack-mouse-display-at-point
                     openstack-mode openstack-list-mode)
                    (openstack-go-to-parent
-                    openstack-mode openstack-list-mode)))
+                    openstack-mode openstack-list-mode)
+                   (openstack-list-toggle-expansion openstack-list-mode)
+                   (openstack-list-mouse-toggle openstack-list-mode)
+                   (openstack-list-narrow openstack-list-mode)
+                   (openstack-list-widen openstack-list-mode)))
     (should (equal (command-modes (car entry)) (cdr entry))))
   (dolist (command '(openstack-display openstack-read-refresh
                      openstack-open-id openstack-copy-id
@@ -236,8 +240,8 @@ symbol of a copied plain form has a definition there."
   "The entry library provides the feature `openstack'.
 `use-package openstack' and its `:ensure' form need that feature,
 and the package name matches it, so the archive lookup succeeds.
-The header also declares magit-section, the one real dependency,
-so an archive install pulls it in."
+The header also declares list-mode and magit-section, the real
+dependencies, so an archive install pulls them in."
   (let ((source (with-temp-buffer
                   (insert-file-contents
                    (openstack-test--source "openstack.el"))
@@ -245,6 +249,7 @@ so an archive install pulls it in."
     (should (string-match-p "^;;; openstack\\.el --- " source))
     (should (string-match-p
              (concat "^;; Package-Requires: ((emacs \"31\\.1\") "
+                     "(list-mode \"0\\.1\\.0\") "
                      "(magit-section \"3\\.0\\.0\"))$")
              source))
     (dolist (library '("openstack-data" "openstack-mode" "openstack-read"
@@ -1222,7 +1227,7 @@ The fetcher receives nil as the ID; without the
 ;;; Navigation
 
 (ert-deftest openstack-list-render-propertizes-rows-with-id ()
-  "Data rows carry `openstack-id' and `mouse-face' over the whole line."
+  "Data rows carry their resource row object and visible ID."
   (let ((data (with-temp-buffer
                 (insert "[{\"ID\": \"id-1\", \"Name\": \"web-1\"}, "
                         "{\"ID\": \"id-2\", \"Name\": \"web-2\"}]")
@@ -1233,29 +1238,19 @@ The fetcher receives nil as the ID; without the
                                    :false-object nil))))
     (with-temp-buffer
       (openstack-list-render "(none)" data '("ID" "Name"))
-      ;; The header line holds the column labels, so the buffer starts
-      ;; with the first row; the property covers its padding too.
-      (should (equal (get-text-property (point-min) 'openstack-id)
-                     "id-1"))
-      (should (eq (get-text-property (point-min) 'mouse-face)
-                  'highlight))
       (goto-char (point-min))
+      (let ((row (list-mode-row-at-point)))
+        (should (openstack-list-row-p row))
+        (should (equal (openstack-list-row-id row) "id-1")))
+      (should (equal (get-text-property (point) 'openstack-id) "id-1"))
+      (should (eq (get-text-property (point) 'mouse-face) 'highlight))
       (search-forward "web-1")
       (should (equal (get-text-property (match-beginning 0) 'openstack-id)
-                     "id-1"))
-      ;; The padding between two cells carries the property as well.
-      (goto-char (point-min))
-      (search-forward "id-1")
-      (should (equal (get-text-property (1+ (match-end 0)) 'openstack-id)
                      "id-1"))
       (search-forward "id-2")
       (should (equal (get-text-property (match-beginning 0) 'openstack-id)
                      "id-2"))
-      ;; The last character of a row carries it too.
-      (goto-char (point-min))
-      (goto-char (1- (line-end-position)))
-      (should (equal (get-text-property (point) 'openstack-id) "id-1"))
-      (should (eq (get-text-property (point) 'mouse-face) 'highlight)))))
+      (should (equal (thing-at-point 'openstack-id t) "id-2")))))
 
 (ert-deftest openstack-list-render-keeps-buffer-unmodified ()
   "A rendered table stays unmodified, with rows and without them."
@@ -2581,9 +2576,8 @@ opened buffer in `openstack-test--shown-buffer'."
                #'openstack-server-list-mode '("srv-1" "srv-2" "srv-3") nil)))
     (with-current-buffer table
       (should (equal (openstack-list--children) '("srv-1" "srv-2" "srv-3")))
-      ;; A second sort on the same column reverses the order.
-      (tabulated-list-sort 0)
-      (tabulated-list-sort 0)
+      ;; A descending sort reverses the order.
+      (list-mode-set-sort "ID" t)
       (should (equal (openstack-list--children) '("srv-3" "srv-2" "srv-1"))))))
 
 (ert-deftest openstack-next-sibling-without-a-collection ()

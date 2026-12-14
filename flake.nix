@@ -11,6 +11,16 @@
     };
     # The house Emacs package build, ERT run, lint gate and formatter.
     common.url = "github:nagy/common";
+    # The table mode that the list buffers derive from.  It is not in
+    # nixpkgs, so the package comes from its own flake; nixpkgs and the
+    # other inputs follow ours, so every package is built by one Emacs.
+    emacs-list-mode = {
+      url = "github:nagy/emacs-list-mode";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.common.follows = "common";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
   };
 
   outputs =
@@ -33,7 +43,7 @@
       systems = [ "x86_64-linux" ];
 
       perSystem =
-        { pkgs, ... }:
+        { pkgs, system, ... }:
         {
           # Version, description, licence, homepage and maintainers come from
           # the header of openstack.el, and so does the store path of the
@@ -44,12 +54,19 @@
             src = ./.;
             name = "openstack";
 
-            # magit-section is a real dependency of openstack-mode.el, so it
-            # travels with the package and its users.  openstack-evil.el is an
-            # optional layer: the build needs evil to byte-compile and test
-            # that file, but a user who never loads it must not install it.
-            packageRequires = [ pkgs.emacsPackages.magit-section ];
-            buildRequires = [ pkgs.emacsPackages.evil ];
+            # list-mode is a real dependency of openstack-mode.el, so it
+            # travels with the package and its users; magit-section backs the
+            # show buffers.  openstack-evil.el is an optional layer: the build
+            # needs evil to byte-compile and test that file, but a user who
+            # never loads it must not install it.
+            packageRequires = [
+              inputs.emacs-list-mode.packages.${system}.default
+              pkgs.emacsPackages.magit-section
+            ];
+            buildRequires = [
+              pkgs.emacsPackages.evil
+              inputs.emacs-list-mode.packages.${system}.default
+            ];
 
             # The entry library is openstack.el, so package-lint derives the
             # shorter `openstack-' prefix from it.  The Org link library uses
@@ -63,7 +80,8 @@
               ''
                 (advice-add (quote package-initialize) :after
                   (lambda (&rest _)
-                    (push (cons (quote magit-section) (list (package-desc-create :name (quote magit-section) :version (quote (3 0 0)) :reqs nil :kind (quote single) :archive "stub" :summary "stub"))) package-alist)))''
+                    (push (cons (quote magit-section) (list (package-desc-create :name (quote magit-section) :version (quote (3 0 0)) :reqs nil :kind (quote single) :archive "stub" :summary "stub"))) package-alist)
+                    (push (cons (quote list-mode) (list (package-desc-create :name (quote list-mode) :version (quote (0 1 0)) :reqs nil :kind (quote single) :archive "stub" :summary "stub"))) package-alist)))''
             ];
 
             # The build carries only what the package itself needs.  The dev
