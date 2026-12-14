@@ -595,7 +595,7 @@ It does not sweep every =RESOURCE list= command, because each sweep costs one cl
 
 The package interfaces with OpenStack through =python-openstackclient= (the nixpkgs package =openstackclient-full=).
 The Nix build substitutes =openstack-program= with the store path of that program.
-The client needs standard OpenStack authentication, for example an OpenRC file or environment variables.
+The package expects the same authentication mechanisms as the OpenStack CLI.
 
 All CLI access goes through =openstack-cli=, which mirrors the =jsonrpc= design:
 
