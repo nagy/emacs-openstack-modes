@@ -32,8 +32,8 @@ tests do.
 
 ## Rules
 
-- Dependencies point down through four layers: transport (`openstack-cli.el`,
-  `openstack-api.el`), data (`openstack-data.el`), presentation (the renderers)
+- Dependencies point down through four layers: transport (`openstack-transport.el`,
+  `openstack-cli.el`, `openstack-api.el`), data (`openstack-data.el`), presentation (the renderers)
   and interaction (the modes). The data layer writes no buffer, reads no
   buffer-local variable and loads no mode library.
   `test/openstack-data-test.el` asserts that load rule.
@@ -53,7 +53,8 @@ tests do.
 - A mode reads and writes resource data through the type-keyed entry points of
   `openstack-data.el`. Never build a client command from a type string in a mode.
 - A fetcher receives (ID SUCCESS-FN ERROR-FN), calls exactly one callback and
-  returns its process. Never advise a private function such as
+  returns its transport request handle (or a process handle), which
+  `openstack-resource-cancel` cancels. Never advise a private function such as
   `openstack--refresh-done`.
 - One command per job. A command that acts on the resource at point reads it
   through `openstack--object-at-point` and names no mode in its `interactive`

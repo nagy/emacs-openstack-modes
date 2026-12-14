@@ -612,6 +612,7 @@ All CLI access goes through =openstack-cli=, which mirrors the =jsonrpc= design:
 The =--format json= option is appended automatically.
 Commands that produce no output, such as =delete=, parse to nil.
 A non-zero exit or unparseable output signals =openstack-cli-error= for a synchronous request and calls =error-fn= for an asynchronous one.
+An asynchronous request returns a transport request handle; cancel it with =openstack-transport-cancel=.
 
 * Library
 
@@ -626,15 +627,17 @@ The type string selects the definition, so the client command, list arguments, a
 ;; Synchronous: the parsed JSON of `server show'
 (openstack-resource-show "server" "some-id")
 
-;; Asynchronous: returns the client process
+;; Asynchronous: returns the transport request handle
 (openstack-resource-list-async
  "project"
  (lambda (rows) ...)
  (lambda (err) ...))
 
 ;; Cancel an asynchronous call: neither callback runs
-(openstack-resource-cancel process)
+(openstack-resource-cancel request)
 #+end_src
+
+Both transports share the request lifecycle of =openstack-transport.el= and one cancellation contract: =openstack-transport-cancel= accepts a transport request handle or a CLI process, and =openstack-resource-cancel= delegates to it.
 
 The generated defcustom remains the runtime source of list arguments: set =openstack-container-list-arguments= and every caller sees the new value.
 =openstack-resource-list= takes one optional argument, the extra client arguments that follow the configured ones.
@@ -815,8 +818,8 @@ The JSON view does the same.
 | =LICENSE=                | AGPLv3                                                                           |
 | =flake.lock=             | Pinned flake inputs                                                              |
 | =flake.nix=              | Nix flake on the house Emacs part: melpaBuild, ERT, lint, and treefmt            |
-| =openstack-api.el=       | REST layer: asynchronous request, timeout, cancellation, and JSON                |
-| =openstack-cli.el=       | CLI layer: sync/async access to =openstack-program=                              |
+| =openstack-api.el=       | REST transport adapter: asynchronous request, timeout, and JSON                   |
+| =openstack-cli.el=       | CLI transport adapter: sync/async access to =openstack-program=                    |
 | =openstack-console.el=   | Console log view of a server, over the text path                                 |
 | =openstack-data.el=      | Data layer: registry, sync and async show/list, cache, and lookups               |
 | =openstack-error.el=     | Package-wide parent condition =openstack-error=                                  |
@@ -824,6 +827,7 @@ The JSON view does the same.
 | =openstack-links.el=     | Optional URL, Org, and xref adapters for resource links                          |
 | =openstack-mode.el=      | Display layer: base modes, ID prompts, renderers, and resource macro            |
 | =openstack-resources.el= | Resource types, one macro call each                                              |
+| =openstack-transport.el= | Shared request lifecycle, JSON parsing, and cancellation for the transports      |
 | =openstack.el=           | Entry library: data layer, base mode, cache, console, and resource types         |
 
 * Building

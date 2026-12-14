@@ -189,9 +189,9 @@ It is called with three arguments: the resource ID, a success
 callback and an error callback.  It must eventually call exactly
 one of them: the success callback with the fetched data, or the
 error callback with an error condition.  The fetch may complete
-asynchronously; when it does, return its process object so that
-killing the buffer can cancel the fetch.  Derived resource modes
-should set this to their own fetcher, typically wrapping
+asynchronously; when it does, return its transport request handle
+so that killing the buffer can cancel the fetch.  Derived resource
+modes should set this to their own fetcher, typically wrapping
 `openstack-cli-async-request'."
   :type 'function
   :group 'openstack)
@@ -472,8 +472,8 @@ buffer-local.")
 (defvar-local openstack--pending nil
   "In-flight fetch of the current buffer, or nil when idle.
 Non-nil while a fetch runs: t when the fetcher returned no
-process handle, the process object otherwise (see
-`openstack-fetch-function').")
+handle, the transport request handle or process object otherwise;
+see `openstack-fetch-function'.")
 ;; `openstack--pending' survives `kill-all-local-variables' (run by
 ;; `define-derived-mode' when a derived mode supersedes this one) so
 ;; the new mode can cancel the old mode's fetch.  The cached view
@@ -1405,9 +1405,8 @@ bound of `openstack-refresh-interval'."
   "Cancel the in-flight child fetches of the current collection buffer."
   (when (hash-table-p openstack-list--child-answers)
     (maphash (lambda (_key state)
-               (when-let* ((process (plist-get state :process)))
-                 (when (processp process)
-                   (delete-process process))))
+               (when-let* ((handle (plist-get state :process)))
+                 (openstack-resource-cancel handle)))
              openstack-list--child-answers)))
 
 (defun openstack--refresh ()
@@ -1420,7 +1419,7 @@ receives nil.  Nothing happens when neither an ID nor the
  collection flag is set.  A refresh requested while a fetch is
 already in flight is remembered and served when that fetch
 completes.  A fetcher that signals counts as a failed fetch;
-when the fetcher returns a process object, it is remembered so
+when the fetcher returns a handle, it is remembered so
 `openstack--kill-pending' can cancel it."
   (when openstack-collection
     ;; A refresh reads the cloud again, so the child rows of an
@@ -1784,9 +1783,9 @@ displays is never stale."
   "Cancel an in-flight fetch and forget its handle.
 Called from `kill-buffer-hook' and when entering the mode: a dead
 buffer, or a new fetcher superseding the old one, must not leave
-the fetcher's process running."
-  (when (processp openstack--pending)
-    (delete-process openstack--pending))
+the fetcher's request running."
+  (when openstack--pending
+    (openstack-resource-cancel openstack--pending))
   (openstack-list--cancel-children)
   (setq openstack--pending nil
         openstack--fetch-marker nil))
@@ -1981,9 +1980,10 @@ TYPE names a key of `openstack-resource-definitions', e.g.
 `openstack-resource-show-async' and call SUCCESS-FN with the
 parsed JSON, or ERROR-FN with an `openstack-cli-error' condition.
 PARENT-ID fills the `:parent' slot of the `:show-arguments'
-template of the definition.  Return the client process, so the
-display machinery can cancel the fetch.  Derived resource modes
-wrap this with their own type as their `openstack-fetch-function'."
+template of the definition.  Return the transport request handle,
+so the display machinery can cancel the fetch.  Derived resource
+modes wrap this with their own type as their
+`openstack-fetch-function'."
   (openstack-resource-show-async type id success-fn error-fn parent-id))
 
 (defvar-local openstack-value-formatters nil
@@ -2721,7 +2721,7 @@ option.  The buffer-local `openstack-list--prefix-arguments'
 follow ARGS, so a display command can add the arguments of its
 prefix argument.  The buffer-local `openstack-list--scope' also
 follows, so a table filtered by a parent keeps that filter.
-Return the client process,
+Return the transport request handle,
 so the display machinery can cancel the fetch.  The ID argument
 is ignored: a collection buffer has no single resource ID.
 Collection modes wrap this with their own resource type as their
@@ -3252,7 +3252,7 @@ When START is non-nil, start the fetch of every missing child type."
                                          (openstack--error-string err))
                                 (openstack-list--children-settled buffer parent-key)))))
                         (openstack-resource-parent-arguments child-type parent-id))))
-                  (when (processp process)
+                  (when process
                     (let ((state (copy-sequence (gethash key table))))
                       (plist-put state :process process)
                       (puthash key state table))))
@@ -4008,8 +4008,8 @@ Fields missing from the %s data are skipped; every other field of
          ,(openstack-define-resource--doc "Fetch the data of %s ID with `openstack-show-fetch'.
 Run `openstack %s show ID' and call SUCCESS-FN with the parsed
 JSON, or ERROR-FN with an `openstack-cli-error' condition.  Return
-the client process, so the display machinery can cancel the fetch.
-This is the value of `openstack-fetch-function' in `%s'."
+the transport request handle, so the display machinery can cancel
+the fetch.  This is the value of `openstack-fetch-function' in `%s'."
                   type cli mode)
          (openstack-show-fetch ,type id success-fn error-fn
                                ,@(and (memq :parent show-arguments)
@@ -4098,8 +4098,8 @@ The ID argument is ignored: a collection buffer has no single
 resource ID.  The list runs with the extra arguments of `%s'.
 Call SUCCESS-FN with the parsed JSON (a list of %s hash tables), or
 ERROR-FN with an `openstack-cli-error' condition.  Return the
-client process, so the display machinery can cancel the fetch.
-This is the value of `openstack-fetch-function' in `%s'."
+transport request handle, so the display machinery can cancel the
+fetch.  This is the value of `openstack-fetch-function' in `%s'."
                   noun cli list-arguments-var type list-mode)
          (openstack-list-fetch ,type id success-fn error-fn))
 

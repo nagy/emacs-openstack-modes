@@ -79,6 +79,7 @@
 (require 'cl-lib)
 (require 'openstack-error)
 (require 'openstack-cli)
+(require 'openstack-transport)
 
 ;;; Conditions
 
@@ -246,8 +247,9 @@ Call SUCCESS-FN with the parsed JSON, or ERROR-FN with an
 slot of the `:show-arguments' template of the definition.  Signal
 `openstack-resource-error' for an unknown TYPE, and `user-error'
 when a callback is missing or the command needs a PARENT-ID that
-is missing.  Return the client process; `delete-process' on it
-cancels the fetch, which then calls neither callback."
+is missing.  Return the transport request handle; pass it to
+`openstack-resource-cancel' to cancel the fetch, which then calls
+neither callback."
   (openstack--definition-or-error type)
   (openstack-cli-async-request
    (append (openstack--cli-arguments type "show")
@@ -388,8 +390,8 @@ ERROR-FN with an `openstack-cli-error' condition.  The command
 takes the list arguments of the definition, plus EXTRA, a list of
 client arguments.  Signal `openstack-resource-error' for an unknown
 TYPE, and `user-error' when a callback is missing.  Return the
-client process; `delete-process' on it cancels the fetch, which
-then calls neither callback."
+transport request handle; pass it to `openstack-resource-cancel'
+to cancel the fetch, which then calls neither callback."
   (openstack--definition-or-error type)
   (openstack-cli-async-request
    (append (openstack--cli-arguments type "list")
@@ -399,11 +401,11 @@ then calls neither callback."
    :error-fn error-fn))
 
 (defun openstack-resource-cancel (request)
-  "Cancel REQUEST, the client process of an asynchronous call.
-Kill the process before it exits, so neither callback runs.
-Return nil when REQUEST is nil or already finished."
-  (when (process-live-p request)
-    (delete-process request)))
+  "Cancel REQUEST, the handle of an asynchronous call.
+Accept a transport request handle or a CLI process and cancel it
+before it finishes, so neither callback runs.  Return nil when
+REQUEST is nil or already finished."
+  (openstack-transport-cancel request))
 
 ;;; Cache
 

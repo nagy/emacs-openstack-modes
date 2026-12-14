@@ -293,6 +293,7 @@ url response buffer both split."
                       (openstack-api-test--url "/slow")
                       (lambda (result) (setq response result))
                       (lambda (err) (setq failure err)))))
+        (should (openstack-transport-request-p request))
         (openstack-api-test--pause 0.1)
         (openstack-api-cancel request)
         (should (openstack-api-request-done request))

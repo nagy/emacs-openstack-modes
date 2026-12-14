@@ -58,10 +58,10 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'json)
 (require 'subr-x)
 (require 'url)
 (require 'openstack-error)
+(require 'openstack-transport)
 
 ;;; Customization
 
@@ -96,11 +96,13 @@ alist, the raw body and the parsed JSON data."
   status headers body data)
 
 (cl-defstruct (openstack-api-request
+               (:include openstack-transport-request)
                (:constructor openstack-api--make-request))
   "Handle of one in-flight OpenStack API request.
-The slots hold the URL, the HTTP method, the response buffer, a
-DONE flag, the timeout timer and the timeout in seconds."
-  url method buffer done timer timeout)
+The slots hold the URL, the HTTP method, the response buffer and
+the timeout in seconds; the transport handle carries completion,
+the timeout timer and cancellation."
+  url method buffer timeout)
 
 (defun openstack-api-response-header (response name)
   "Return the value of RESPONSE header NAME, or nil.
@@ -166,14 +168,7 @@ Signal an error when BODY is not valid JSON."
   (declare (side-effect-free t))
   (if (string-empty-p (string-trim body))
       nil
-    (with-temp-buffer
-      (insert body)
-      (goto-char (point-min))
-      (json-parse-buffer
-       :object-type 'hash-table
-       :array-type 'list
-       :null-object nil
-       :false-object nil))))
+    (openstack-transport--parse-json body)))
 
 ;;; Error construction
 
@@ -197,12 +192,6 @@ RESPONSE carries an HTTP status outside the 2xx range."
 
 ;;; Lifecycle
 
-(defun openstack-api--cancel-timer (request)
-  "Cancel the timeout timer of REQUEST, when one runs."
-  (when-let* ((timer (openstack-api-request-timer request)))
-    (cancel-timer timer)
-    (setf (openstack-api-request-timer request) nil)))
-
 (defun openstack-api--close-buffer (buffer)
   "Close the socket of BUFFER and kill the buffer.
 BUFFER holds the response of one request; `url-http' already
@@ -216,8 +205,7 @@ so a live process here means the request did not finish."
       (kill-buffer buffer))))
 
 (defun openstack-api--release (request)
-  "Drop the timeout timer and the response buffer of REQUEST."
-  (openstack-api--cancel-timer request)
+  "Close the response buffer of REQUEST."
   (let ((buffer (openstack-api-request-buffer request)))
     (setf (openstack-api-request-buffer request) nil)
     (openstack-api--close-buffer buffer)))
@@ -227,17 +215,13 @@ so a live process here means the request did not finish."
 Close its connection and run neither callback afterwards.  A
 cancelled request leaves no state behind: the next request opens
 a fresh connection.  Cancelling a finished request does nothing."
-  (unless (openstack-api-request-done request)
-    (setf (openstack-api-request-done request) t)
-    (openstack-api--release request))
-  nil)
+  (openstack-transport-cancel request))
 
 (defun openstack-api--on-timeout (request error-fn)
   "Fail REQUEST after its timeout elapsed, calling ERROR-FN.
 The condition type is `openstack-api-timeout', a subclass of
 `openstack-api-error'."
-  (unless (openstack-api-request-done request)
-    (setf (openstack-api-request-done request) t)
+  (when (openstack-transport--claim request)
     (openstack-api--release request)
     (funcall error-fn
              (openstack-api--error request 'openstack-api-timeout
@@ -250,9 +234,7 @@ Run SUCCESS-FN with the `openstack-api-response' of a 2xx answer,
 or ERROR-FN with an `openstack-api-error' condition.  STATUS is
 the argument `url-retrieve' passes to its callback: nil on a
 completed transfer, or a plist starting with `:error'."
-  (unless (openstack-api-request-done request)
-    (setf (openstack-api-request-done request) t)
-    (openstack-api--cancel-timer request)
+  (when (openstack-transport--claim request)
     (setf (openstack-api-request-buffer request) (current-buffer))
     (unwind-protect
         (let ((response
@@ -300,13 +282,12 @@ Return an `openstack-api-request' handle for `openstack-api-cancel'.
 The callbacks run from the process filter, so they must not block."
   (unless (and (stringp url) (string-match-p "\\`https?://" url))
     (user-error "openstack-api: URL must start with http:// or https://"))
-  (dolist (callback (list success-fn error-fn))
-    (unless (functionp callback)
-      (user-error "openstack-api: Both callbacks must be functions")))
+  (openstack-transport--check-callbacks success-fn error-fn)
   (let* ((request (openstack-api--make-request
                    :url url
                    :method (or method "GET")
-                   :timeout timeout))
+                   :timeout timeout
+                   :cancel #'openstack-api--release))
          (buffer
           (let ((url-request-method (or method "GET"))
                 (url-request-extra-headers headers)
@@ -319,16 +300,16 @@ The callbacks run from the process filter, so they must not block."
     (cond
      ((openstack-api-request-done request) request)
      ((not (buffer-live-p buffer))
-      (setf (openstack-api-request-done request) t)
-      (funcall error-fn (openstack-api--error request
-                            'openstack-api-error
-                            :reason 'retrieval-failed))
+      (when (openstack-transport--claim request)
+        (funcall error-fn (openstack-api--error request
+                              'openstack-api-error
+                              :reason 'retrieval-failed)))
       request)
      (t
       (setf (openstack-api-request-buffer request) buffer)
       (unless (openstack-api-request-done request)
         (when (and timeout (> timeout 0))
-          (setf (openstack-api-request-timer request)
+          (setf (openstack-transport-request-timer request)
                 (run-at-time timeout nil #'openstack-api--on-timeout
                              request error-fn))))
       request))))

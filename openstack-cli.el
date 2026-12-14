@@ -70,10 +70,10 @@
 
 ;;; Code:
 
-(require 'json)
 (require 'cl-lib)
 (require 'subr-x)
 (require 'openstack-error)
+(require 'openstack-transport)
 
 ;;; Customization
 
@@ -140,14 +140,6 @@ requests cannot clobber each other's stderr."
   (unless (and (listp args) (consp args) (seq-every-p #'stringp args))
     (user-error "openstack-cli: ARGS must be a non-empty list of strings"))
   args)
-
-(defun openstack-cli--check-callbacks (success-fn error-fn)
-  "Signal `user-error' unless SUCCESS-FN and ERROR-FN are functions.
-Both callbacks are mandatory: the sentinel would otherwise fail with
-`funcall' on nil, far away from the call site that omitted one."
-  (dolist (pair `((success-fn . ,success-fn) (error-fn . ,error-fn)))
-    (unless (functionp (cdr pair))
-      (user-error "openstack-cli: %s must be a function" (car pair)))))
 
 ;;; Process helpers
 
@@ -270,14 +262,7 @@ output, as described in `openstack-cli-request'."
                  nil)
                 (t
                  (condition-case err
-                     (with-temp-buffer
-                       (insert output)
-                       (goto-char (point-min))
-                       (json-parse-buffer
-                        :object-type 'hash-table
-                        :array-type 'list
-                        :null-object nil
-                        :false-object nil))
+                     (openstack-transport--parse-json output)
                    (error
                     (signal 'openstack-cli-error
                             (list :args args :stderr nil :reason err)))))))
@@ -311,11 +296,12 @@ SUCCESS-FN receives the plain output as a string instead.
 
 If the process cannot be started at all, or a callback is missing,
 signal `user-error'.
-Otherwise this function returns the client process immediately;
-the process runs in the background and the appropriate callback is
+Otherwise this function returns a transport request handle
+immediately; cancel it with `openstack-transport-cancel'.  The
+process runs in the background and the appropriate callback is
 invoked when it finishes."
   (openstack-cli--check-args args)
-  (openstack-cli--check-callbacks success-fn error-fn)
+  (openstack-transport--check-callbacks success-fn error-fn)
   (openstack-cli--async-start args success-fn error-fn text))
 
 (defun openstack-cli--kill-buffers (stdout-buffer stderr-buffer)
@@ -335,86 +321,85 @@ Kill the stderr pump too when it outlives the client, so
   "Run the OpenStack client with ARGS in one background process.
 Call SUCCESS-FN with the parsed JSON output, or ERROR-FN with an
 `openstack-cli-error' condition, when the process exits; with
-TEXT, SUCCESS-FN receives the plain output as a string.  Return
-the client process."
+TEXT, SUCCESS-FN receives the plain output as a string.  Return a
+transport request handle for `openstack-transport-cancel'."
   (let* ((cmd (openstack-cli--command args text))
          (number (incf openstack-cli--process-number))
          (name (format "openstack-cli-%d" number))
-         ;; Each request gets its own stdout and stderr buffer, killed
+         ;; Each request gets its own stdout and stderr buffers, killed
          ;; once the process is gone; concurrent requests therefore
          ;; cannot clobber each other's output.
          (stdout-buffer (generate-new-buffer name))
-         (stderr-buffer (generate-new-buffer openstack-cli-buffer-name)))
-    (let ((proc (condition-case err
-                    (make-process
-                     :name name
-                     :command cmd
-                     ;; `make-process' with no :buffer associates no
-                     ;; buffer at all, silently discarding the output.
-                     :buffer stdout-buffer
-                     :connection-type 'pipe
-                     :stderr stderr-buffer
-                     :noquery t)
-                  (error
-                   (kill-buffer stdout-buffer)
-                   (kill-buffer stderr-buffer)
-                   (signal err)))))
-      ;; Silence the stderr pump's default sentinel; its "finished"
-      ;; message would otherwise clutter the echo area.
-      (let ((stderr-proc (get-buffer-process stderr-buffer)))
-        (when stderr-proc
-          (set-process-sentinel stderr-proc #'ignore)))
-      (set-process-sentinel
-       proc
-       (lambda (proc _event)
-         ;; Run exactly once per process, even if the sentinel is
-         ;; invoked again for a later status change.
-         (unless (process-get proc 'openstack-cli--handled)
-           (process-put proc 'openstack-cli--handled t)
-           (unwind-protect
-               (when (eq (process-status proc) 'exit)
-                 (openstack-cli--drain (get-buffer-process stderr-buffer))
-                 (let* ((code (process-exit-status proc))
-                        (stderr (with-current-buffer stderr-buffer
-                                  (let ((s (buffer-string)))
-                                    (unless (string-empty-p s) s))))
-                        (output (if (buffer-live-p stdout-buffer)
-                                    (with-current-buffer stdout-buffer
-                                      (buffer-string))
-                                  "")))
-                   (if (zerop code)
-                       (condition-case err
-                           (funcall success-fn
-                                    (if text
-                                        output
-                                      (openstack-cli--parse-json output)))
-                         (error
-                          (funcall error-fn
-                                   (cons 'openstack-cli-error
-                                         (list :args args :stderr stderr
-                                               :reason err)))))
-                     (funcall error-fn
-                              (cons 'openstack-cli-error
-                                    (list :args args :exit-code code
-                                          :stderr stderr))))))
-             ;; A request that a caller cancelled, as
-             ;; `openstack--kill-pending' does, never reaches `exit',
-             ;; and a callback may signal; the buffers go either way.
-             (openstack-cli--kill-buffers stdout-buffer stderr-buffer)))))
-      proc)))
+         (stderr-buffer (generate-new-buffer openstack-cli-buffer-name))
+         proc
+         request)
+    (setq proc (condition-case err
+                   (make-process
+                    :name name
+                    :command cmd
+                    ;; `make-process' with no :buffer associates no
+                    ;; buffer at all, silently discarding the output.
+                    :buffer stdout-buffer
+                    :connection-type 'pipe
+                    :stderr stderr-buffer
+                    :noquery t)
+                 (error
+                  (kill-buffer stdout-buffer)
+                  (kill-buffer stderr-buffer)
+                  (signal err))))
+    ;; Silence the stderr pump's default sentinel; its "finished"
+    ;; message would otherwise clutter the echo area.
+    (let ((stderr-proc (get-buffer-process stderr-buffer)))
+      (when stderr-proc
+        (set-process-sentinel stderr-proc #'ignore)))
+    (setq request
+          (openstack-transport--make-request
+           :cancel (lambda (_request)
+                     (when proc
+                       (ignore-errors (delete-process proc)))
+                     (openstack-cli--kill-buffers stdout-buffer
+                                                  stderr-buffer))))
+    (set-process-sentinel
+     proc
+     (lambda (proc _event)
+       (unwind-protect
+           (when (eq (process-status proc) 'exit)
+             (when (openstack-transport--claim request)
+               (openstack-cli--drain (get-buffer-process stderr-buffer))
+               (let* ((code (process-exit-status proc))
+                      (stderr (with-current-buffer stderr-buffer
+                                (let ((s (buffer-string)))
+                                  (unless (string-empty-p s) s))))
+                      (output (if (buffer-live-p stdout-buffer)
+                                  (with-current-buffer stdout-buffer
+                                    (buffer-string))
+                                "")))
+                 (if (zerop code)
+                     (condition-case err
+                         (funcall success-fn
+                                  (if text
+                                      output
+                                    (openstack-cli--parse-json output)))
+                       (error
+                        (funcall error-fn
+                                 (cons 'openstack-cli-error
+                                       (list :args args :stderr stderr
+                                             :reason err)))))
+                   (funcall error-fn
+                            (cons 'openstack-cli-error
+                                  (list :args args :exit-code code
+                                        :stderr stderr)))))))
+         ;; A request that a caller cancelled, as
+         ;; `openstack-resource-cancel' does, never reaches `exit',
+         ;; and a callback may signal; the buffers go either way.
+         (openstack-cli--kill-buffers stdout-buffer stderr-buffer))))
+    request))
 
 (defun openstack-cli--parse-json (text)
   "Parse TEXT as a JSON object or array.
 Signal `openstack-cli-error' if TEXT is not valid JSON."
   (condition-case err
-      (with-temp-buffer
-        (insert text)
-        (goto-char (point-min))
-        (json-parse-buffer
-         :object-type 'hash-table
-         :array-type 'list
-         :null-object nil
-         :false-object nil))
+      (openstack-transport--parse-json text)
     (error
      (signal 'openstack-cli-error
              (list :reason err)))))

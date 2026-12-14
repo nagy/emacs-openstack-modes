@@ -120,6 +120,16 @@ EXTRA follows it."
       (when (process-live-p process) (delete-process process)))
     (should-not (openstack-resource-cancel nil))))
 
+(ert-deftest openstack-data-cancel-uses-the-transport-contract ()
+  "Cancelling a transport request handle marks it done."
+  (let ((cancelled nil))
+    (let ((request
+           (openstack-transport--make-request
+            :cancel (lambda (_request) (setq cancelled t)))))
+      (should (null (openstack-resource-cancel request)))
+      (should cancelled)
+      (should (openstack-transport-request-done request)))))
+
 (ert-deftest openstack-data-read-path-honors-definition ()
   "The list cache asks the client with the definition of the type.
 A type whose client command differs from the type name, and whose
