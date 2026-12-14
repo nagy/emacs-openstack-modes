@@ -33,24 +33,28 @@
 ;; open the resource in the web dashboard, and jump back to the
 ;; resource in a previous buffer.
 ;;
-;; The mode derives from `magit-section-mode' (a read-only display
-;; buffer whose content is a tree of sections) and is itself intended
-;; as a parent for resource-specific modes (servers, volumes, images,
-;; networks, ...):
+;; The mode derives from `list-detail-mode', the detail layer of
+;; `list-mode', and is itself intended as a parent for resource-specific
+;; modes (servers, volumes, images, networks, ...):
 ;;
 ;;   (define-derived-mode openstack-server-mode
 ;;     openstack-mode "OpenStack Server"
 ;;     "Render server-specific fields.")
 ;;
-;; Derived modes inherit the ID handling, the keymap, the sections and
-;; the bookmark support; they only need to fetch and render their data
-;; by setting `openstack-fetch-function' and
-;; `openstack-render-function'.  A field table becomes a section tree:
-;; the title holds the fields, every field line is a section of its
-;; own, a block such as `properties' is a group and every record of a
-;; list is a section.  So `TAB' folds the section at point, `n' walks
-;; the tree and a refresh restores both the folds and the point of
-;; every section by its identity.
+;; Derived modes inherit the ID handling, the keymap, the detail map
+;; rendering and the bookmark support; they only need to fetch and
+;; render their data by setting `openstack-fetch-function' and
+;; `openstack-render-function'.  A show buffer is one detail map:
+;; Name and ID come first, the ordered fields follow, and block values
+;; such as `properties', `addresses' and record lists are sections.
+;; References render as typed links and a reference list is a section
+;; of items.  `list-detail-mode' renders the map as `magit-section'
+;; entries, so `TAB' folds the section at point, `n' walks the tree and
+;; a refresh restores both the folds and the point by key path.
+;;
+;; A collection row shares the same map builder through
+;; `list-row-details', so `list-mode-show-detail' opens the details of
+;; a row.
 ;;
 ;; Display buffers keep themselves up to date through
 ;; `auto-revert-mode': the refresh runs
@@ -144,6 +148,7 @@
 (require 'json)
 (require 'magit-section)
 (require 'list-mode)
+(require 'list-mode-detail)
 (require 'thingatpt)
 (require 'openstack-data)
 
@@ -318,10 +323,11 @@ Set this to nil to render dates with the default face."
 Each entry maps a show field name to the resource type of its
 values.  The client reports such values as a list of IDs, as a
 network lists the `subnets' it owns, or as one ID, as every
-resource names its `project_id'.  The show renderer prints one ID
-per line, each with the `openstack-id' face and the `openstack-id'
-text property, so RET, a click or `push-button' opens the
-referenced resource through the display command that
+resource names its `project_id'.  The show renderer prints a
+single ID as a field link and a list of IDs as a section with one
+link per item, each with the `openstack-id' face and the
+`openstack-id' text property, so RET, a click or `push-button'
+opens the referenced resource through the display command that
 `openstack-resource-types' holds for its type.  A type without a
 display command there signals a `user-error'.  The field name
 comparison ignores case.  A list column still shows the IDs on
@@ -433,8 +439,8 @@ take this face."
   "Face for a resource ID in display buffers.
 It inherits `marginalia-number', so a theme that styles
 Marginalia numbers styles these IDs too.  The renderers apply it
-to the `ID' line of a show buffer, to the `id' field, to the
-`ID' column of a resource list and to every ID of a field that
+to the `ID' field of a show buffer, to the `ID' column of a
+resource list and to every ID of a field that
 `openstack-reference-fields' names."
   :group 'openstack)
 
@@ -539,9 +545,10 @@ labels and report the error in the mode line instead.")
 
 (defvar-local openstack-render-manages-buffer nil
   "Non-nil when `openstack-render-function' prints the whole buffer.
-A list-mode renderer prints the buffer and keeps point by row
-identity itself, so `openstack--refresh-done' must not erase before
-the call nor move point after it.")
+A list-mode or detail renderer prints the buffer and keeps point
+itself, so `openstack--refresh-done' must not erase before the call
+nor move point after it.  A raw-text renderer, such as the console
+log view, leaves this nil.")
 
 (defvar-local openstack-collection nil
   "Non-nil when the buffer displays a collection of resources.
@@ -570,7 +577,9 @@ single-resource view must clear it.")
     (define-key map [remap dired-up-directory] #'openstack-go-to-parent)
     (define-key map (kbd "RET") #'openstack-display-at-point)
     (define-key map (kbd "o") #'openstack-open-other-window)
+    (define-key map [mouse-1] #'openstack--mouse-visit)
     (define-key map [mouse-2] #'openstack-mouse-display-at-point)
+    (define-key map (kbd "n") #'magit-section-forward)
     map)
   "Keymap for `openstack-mode'.
 This keymap is used as the parent of the keymap installed by
@@ -583,12 +592,12 @@ collection buffer), and `o' opens it in another window.
 tree walk up the resource hierarchy in these buffers.  \\[openstack-next-sibling] and
 \\[openstack-previous-sibling] walk to the next and the previous
 resource of the same collection, and the back and forward mouse
-buttons run the same two commands.  The keymap of
-`magit-section-mode' contributes the section keys: `TAB' folds the
-section at point, `n' and `M-n' (and `M-p') move between sections,
-`^' goes to the parent section and `1' to `4' show that many
-levels.  `p' keeps `openstack-pop' and `M-p' walks to the previous
-sibling section.")
+buttons run the same two commands.  `list-detail-mode-map'
+contributes the detail and fold keys: `TAB' folds the section at
+point, `M-n' and `M-p' move between sections, `^' goes to the
+parent section and `1' to `4' show that many levels.  `n' stays
+`magit-section-forward', `p' keeps `openstack-pop' and `w' opens
+the dashboard page.")
 
 (defvar openstack-bookmark-handler 'openstack-bookmark-jump
   "Symbol of the bookmark handler for resource buffers.")
@@ -675,9 +684,10 @@ record of an older bookmark without a mode opens the base mode."
                                   (:constructor openstack-list-row-create))
   "Row of an OpenStack collection table.
 TYPE is the resource type string, ID the resource ID or the
-container name, DATA the parsed hash table of the row, and
-PARENT-ID names the parent of a child row."
-  type id data parent-id)
+container name, DATA the parsed hash table of the row, PARENT-ID
+names the parent of a child row and SCOPE-PARENT-ID names the
+parent that the scope of a top-level row supplies."
+  type id data parent-id scope-parent-id)
 
 (cl-defstruct (openstack-list-message-row
                (:include list-row)
@@ -945,15 +955,38 @@ would act on a different resource than point names."
 
 ;;; Commands
 
+(defun openstack--display-resource (type id)
+  "Display the OpenStack resource of TYPE with ID.
+TYPE nil opens the resource through `openstack-show-command'.  A
+known TYPE opens through its registered display command, and an
+unknown TYPE signals a `user-error'."
+  (let ((entry (and type (openstack-resource-type type))))
+    (cond
+     ((null type) (funcall openstack-show-command id))
+     (entry (funcall (nth 2 entry) id))
+     (t (user-error "No display command for resource type %s" type)))))
+
+(defun openstack--mouse-visit (event)
+  "Move point to mouse EVENT and follow the value or button there.
+An ordinary field keeps only the new point."
+  (interactive "e")
+  (mouse-set-point event)
+  (cond
+   ((list-value-at-point)
+    (list-detail-visit-value))
+   ((button-at (point))
+    (push-button (point)))))
+
 (defun openstack-render-default (id data)
-  "Insert the default display of resource ID into the current buffer.
-DATA is ignored: the default renderer shows only the ID.  This is
-the default value of `openstack-render-function'; derived modes
-provide their own renderer by setting that variable."
-  (ignore data)
-  (openstack--insert-root
-   (lambda ()
-     (insert (format "OpenStack resource\n\nID: %s\n" id)))))
+  "Insert the default display of resource ID with DATA.
+The default renderer prints the detail map of DATA with no leading
+field order.  This is the default value of `openstack-render-function';
+derived modes provide their own renderer by setting that variable."
+  (openstack--render-detail
+   (openstack-detail-row-create
+    :key id
+    :id id
+    :data data)))
 
 (defun openstack-fetch-default (_id success-fn _error-fn)
   "Fetch nothing and complete immediately with nil data.
@@ -1399,7 +1432,7 @@ covers POSITION, because then there is no place to keep."
 The position is where `magit-section-goto-successor' lands for the
 section of RECORD, moved down by its recorded line count.  Return
 nil when the new tree holds no section of that ident."
-  (when record
+  (when (and record (bound-and-true-p magit-root-section))
     (save-excursion
       (when (magit-section-goto-successor (plist-get record :section)
                                           (plist-get record :line)
@@ -1689,13 +1722,9 @@ the client shows through its parent opens from its table row."
       (user-error "No OpenStack resource at point"))
     (let* ((id (nth 1 object))
            (type (nth 0 object))
-           (entry (and type (openstack-resource-type type)))
            (openstack--display-parent (and type
                                            (openstack--object-parent type))))
-      (cond ((null type) (funcall openstack-show-command id))
-            (entry (funcall (nth 2 entry) id))
-            (t (user-error "No display command for resource type %s"
-                           type))))))
+      (openstack--display-resource type id))))
 
 ;;;###autoload
 (defun openstack-mouse-display-at-point (event)
@@ -1753,11 +1782,16 @@ A resource definition sets it through `:value-formatters'.")
 
 (defun openstack--format-size (value)
   "Return byte count VALUE in human readable form.
-A non-numeric VALUE falls back to `openstack--format-value'."
+A digit-only string converts first; a non-numeric VALUE falls back
+to `openstack--format-value'."
   (declare (side-effect-free t))
-  (if (numberp value)
-      (file-size-human-readable value)
-    (openstack--format-value value)))
+  (let ((number (cond ((numberp value) value)
+                      ((and (stringp value)
+                            (string-match-p "\\`[0-9]+\\'" value))
+                       (string-to-number value)))))
+    (if number
+        (file-size-human-readable number)
+      (openstack--format-value value))))
 
 (defun openstack--plain-list-p (value)
   "Return non-nil when VALUE is a non-empty list of plain values.
@@ -1776,9 +1810,9 @@ FIELD, when non-nil, looks up a formatter in
 `openstack-value-formatters' first.  Strings and numbers are
 shown as they are (an empty string as a dash); booleans and a
 list of plain values such as the `tags' of an image print as
-text; a field that `openstack-reference-fields' names prints
-through `openstack--insert-references' instead; nested lists,
-hash tables and anything else fall back to their JSON encoding."
+text; a field that `openstack-reference-fields' names prints as
+links instead; nested lists, hash tables and anything else fall
+back to their JSON encoding."
   (declare (side-effect-free t))
   (let ((formatter (and field
                         (cdr (assoc (downcase field)
@@ -1828,184 +1862,143 @@ row, so a reader opens a row with RET or the middle button."
   'follow-link #'openstack--button-follow-mouse-1-p
   'keymap nil)
 
-(defun openstack--buttonize (start end &optional help)
-  "Make the text between START and END an OpenStack object button.
-HELP is the text of the tooltip.  The text keeps its own faces,
-because the type names no face."
-  (make-text-button start end :type 'openstack-object 'help-echo help))
-
 (defun openstack--button-string (text &optional help)
   "Return TEXT as an OpenStack object button.
 HELP is the text of the tooltip."
   (declare (pure t) (side-effect-free t))
   (make-text-button text nil :type 'openstack-object 'help-echo help))
 
-;;; Sections
+;;; Root sections
 
-;; A display buffer is a tree of `magit-section' objects.  Every
-;; field line is a section of its own and a block that holds rows is a
-;; group section, so `imenu', the point record, `TAB' and the section
-;; motion commands all read one tree.  The string renderers of
-;; `openstack-render-fields-to-string' must not carry a section
-;; object, so they bind `openstack--section-context' to nil and the
-;; insertion helpers fall back to plain text.
+;; The raw-text console log view writes one root section through
+;; `magit-section'.  Resource show buffers print detail maps through
+;; `list-mode-detail' and never use this helper.
 
 (defvar-local openstack--buffer-kind 'openstack-show
   "Symbol that names the kind of the current display buffer.
-The root section of a render carries it as its value.  Two buffer
-kinds that share a value share the fold cache of
-`magit-section-visibility-cache', so a mode that renders another
-tree sets its own symbol here.")
-
-(defvar openstack--section-context nil
-  "Non-nil while a renderer inserts `magit-section' sections.
-`openstack--insert-root' binds it, and
-`openstack-render-fields-to-string' leaves it nil, because the
-string it returns must not hold a section object.")
+The root section of a raw-text render carries it as its value, so
+two buffer kinds that share a value share the fold cache of
+`magit-section-visibility-cache'.")
 
 (defun openstack--insert-root (insert-fn)
   "Insert the root section of the current buffer around INSERT-FN.
-The value of the section is `openstack--buffer-kind'.  Every
-section that INSERT-FN writes belongs to that root.
-
-The render inserts once and the buffer then only reads, so the
-section positions need no marker.  A heading never takes a child
-count either: the rewrite would move the positions of the children
-that already recorded theirs.  Bind both here as well as in
-`openstack-mode', so a renderer called outside the mode still
-writes a sound tree."
-  (let ((openstack--section-context t)
-        (magit-section-inhibit-markers t)
+The value of the section is `openstack--buffer-kind'.  The buffer
+inserts once and then only reads, so the section positions need no
+marker and a heading never carries a rewritten child count."
+  (let ((magit-section-inhibit-markers t)
         (magit-section-show-child-count nil))
     (magit-insert-section (openstack-detail openstack--buffer-kind)
       (funcall insert-fn))))
 
-(defmacro openstack--with-section (type value &rest body)
-  "Insert a section of TYPE with VALUE around the BODY forms.
-Without a section context, run BODY alone, so the renderers write
-plain text for `openstack-render-fields-to-string'."
-  (declare (indent 2))
-  `(if openstack--section-context
-       (magit-insert-section (,type ,value) ,@body)
-     ,@body))
+;;; Detail rows and maps
 
-(defun openstack--end-heading ()
-  "End the heading line of the section that is being inserted.
-A section heading is one line, so a renderer ends the heading after
-the first line of a field and lets the remaining lines form the
-body.  Outside a section context there is nothing to end."
-  (when openstack--section-context
-    (magit-insert-heading)))
+(cl-defstruct (openstack-detail-row (:include list-row)
+                                    (:constructor openstack-detail-row-create))
+  "Row that supplies the detail map of one OpenStack show buffer.
+TYPE is the resource type string, ID the resource ID, DATA the
+parsed show hash table, FIELDS the leading field names,
+FORMATTERS the value formatters of the resource definition and
+PARENT-ID the parent ID of the resource, if any."
+  type id data fields formatters parent-id)
 
-(defun openstack--field-line (field value &optional id width)
-  "Return the display line of FIELD with its VALUE, ending in a newline.
-ID, WIDTH and the faces behave as `openstack--insert-field'
-documents.  `openstack--insert-records' writes the keys of a
-record through this function, because the keys belong to the
-section of the record and need no section of their own."
+(cl-defstruct (openstack-link (:constructor openstack-link-create))
+  "Typed value that prints TEXT and visits an OpenStack resource.
+TYPE and ID name the target resource and PARENT is its parent ID,
+if the target needs one."
+  text type id parent)
+
+(cl-defmethod list-value-text ((value openstack-link))
+  "Return the button text of the link VALUE."
+  (let ((text (copy-sequence (openstack-link-text value))))
+    (put-text-property 0 (length text) 'list-value value text)
+    text))
+
+(cl-defmethod list-value-visit ((value openstack-link))
+  "Display the OpenStack resource of the link VALUE."
+  (let ((openstack--display-parent (openstack-link-parent value)))
+    (openstack--display-resource (openstack-link-type value)
+                                 (openstack-link-id value))))
+
+(defun openstack--detail-link (text type id parent-id)
+  "Return TEXT as a typed link to resource TYPE with ID.
+PARENT-ID is the parent ID of the target resource, if any."
+  (list-value-text (openstack-link-create
+                    :text text :type type :id id :parent parent-id)))
+
+(defun openstack--detail-text (text face)
+  "Return TEXT with FACE under both face properties."
+  (if face
+      (propertize text 'face face 'font-lock-face face)
+    text))
+
+(defun openstack--detail-leaf (field value changed)
+  "Return FIELD with VALUE as display text and its face.
+CHANGED marks a value that differs from the last refresh."
   (let* ((text (openstack--format-value value field))
-         (name-width (string-width field))
-         (face (openstack--cell-face
-                field value (openstack--field-changed-p field value))))
-    (when face
-      (setq text (propertize text 'face face)))
-    (when id
-      (setq text (openstack--button-string
-                  (propertize text 'openstack-id id)
-                  (format "Open %s" id))))
-    (concat (propertize field 'face 'openstack-field-name)
-            ":"
-            (make-string (if width
-                             (1+ (- width name-width))
-                           1)
-                         ?\s)
-            text "\n")))
+         (face (openstack--cell-face field value changed)))
+    (openstack--detail-text text face)))
 
-(defun openstack--insert-field (field value &optional id width)
-  "Insert one FIELD of a resource with its VALUE into the buffer.
-When ID is non-nil, the value becomes an `openstack-object' button
-that carries `openstack-id', so `openstack-display-at-point' and
-`push-button' open the resource from the ID field line.  WIDTH,
-when a number, gives the column at which values start, so the
-field name gets padded with spaces after its colon.  A status
-value takes its face from `openstack-status-faces', a date field
-named in `openstack-date-fields' takes `openstack-date', the `id'
-field takes `openstack-id', and a value that differs from the
-previous refresh takes `openstack-field-changed'.
-
-The line is an `openstack-field' section, so the field name names
-it in the section tree and in `imenu'."
-  (openstack--with-section openstack-field field
-    (insert (openstack--field-line field value id width))
-    (openstack--end-heading)))
-
-(defun openstack--insert-references (field values &optional width)
-  "Insert FIELD, a resource ID or a list of them in VALUES.
-VALUES is one ID string or a list of ID strings.  Every ID becomes
-an `openstack-object' button that carries the `openstack-id' face,
-the `openstack-id' text property and `openstack-ref-type' with the
-resource type that `openstack-reference-fields' names for FIELD,
-so RET, `mouse-2', a click and `push-button' open the referenced
-resource.  WIDTH, when a number, gives the column at which values
-start, so the field name gets padded with spaces after its colon
-and the later IDs line up under the first one.  A list that
-differs from the previous refresh takes `openstack-field-changed'
-on every ID as well.  The first ID line is the heading of an
-`openstack-field' section and the later IDs form its body, so
-`TAB' folds the list of IDs from any of its lines."
-  (let* ((values (if (stringp values) (list values) values))
-         (type (openstack--reference-type field))
-         (face (if (openstack--field-changed-p field values)
+(defun openstack--detail-reference (field value changed parent-id)
+  "Return reference FIELD with VALUE as a typed link value.
+CHANGED marks a value that differs from the last refresh.
+PARENT-ID is the parent ID of the referenced resource, if any."
+  (let* ((type (openstack--reference-type field))
+         (id (if (stringp value) value (format "%s" value)))
+         (face (if changed
                    '(openstack-field-changed openstack-id)
                  'openstack-id))
-         (pad (make-string (if width
-                               (1+ (- width (string-width field)))
-                             1)
-                           ?\s))
-         (continuation (make-string (+ (string-width field) 1
-                                       (string-width pad))
-                                    ?\s))
-         (first t))
-    (openstack--with-section openstack-field field
-      (dolist (value values)
-        (insert (if first
-                    (concat (propertize field 'face 'openstack-field-name)
-                            ":" pad)
-                  continuation))
-        (insert (openstack--button-string
-                 (propertize (openstack--format-value value)
-                             'face face
-                             'openstack-id value
-                             'openstack-ref-type type)
-                 (if type
-                     (format "Open %s %s" type value)
-                   (format "Open %s" value)))
-                "\n")
-        (when first
-          (openstack--end-heading))
-        (setq first nil)))))
+         (help (if type
+                   (format "Open %s %s" type id)
+                 (format "Open %s" id)))
+         (button (openstack--button-string
+                  (propertize (openstack--format-value value)
+                              'face face
+                              'openstack-id id
+                              'openstack-ref-type type
+                              'openstack-ref-parent parent-id)
+                  help)))
+    (openstack--detail-link button type id parent-id)))
 
-(defun openstack--insert-properties (properties)
-  "Insert PROPERTIES, a hash table of resource metadata, as a block.
-The block starts with a `properties' line and closes the field
-table.  Every key follows on its own indented line, sorted by
-name, with its value aligned one column past the longest key.
-The client flattens the Glance `locations' attribute into this
-hash table, so a list of record values prints as a nested block.
-The block is an `openstack-group' section, so `TAB' folds it."
-  (openstack--with-section openstack-group "properties"
-    (insert (propertize "properties:" 'face 'openstack-field-name) "\n")
-    (openstack--end-heading)
-    (let ((keys nil))
-      (maphash (lambda (key _value) (push key keys)) properties)
-      (setq keys (sort keys #'string<))
-      (let ((width (apply #'max 0 (mapcar #'string-width keys))))
-        (dolist (key keys)
-          (let ((value (gethash key properties)))
-            (if (openstack--record-list-p value)
-                (openstack--insert-records key value 2)
-              (insert "  ")
-              (openstack--insert-field key value nil width))))))))
+(defun openstack-list--scope-parent-id (type)
+  "Return the parent ID that the current table scope gives TYPE.
+Return nil when the scope names no parent of TYPE."
+  (let ((scope (bound-and-true-p openstack-list--scope)))
+    (and type scope
+         (equal (plist-get scope :type)
+                (openstack-resource-parent-type type))
+         (plist-get scope :id))))
+
+(defun openstack--reference-parent-id (field type id)
+  "Return the parent resource identity of reference FIELD.
+TYPE owns the target resource and ID is the current resource ID.
+Return nil when TYPE is nil or owns no such parent."
+  (let* ((target (openstack--reference-type field))
+         (parent (and target
+                      (plist-get (openstack-resource-definition target)
+                                 :parent))))
+    (and type id parent
+         (equal (plist-get parent :type) type)
+         id)))
+
+(defun openstack--detail-references (field value type id)
+  "Return the detail value of reference FIELD with VALUE.
+TYPE and ID describe the current resource, so a child reference
+carries it as its parent.  A single ID becomes one link.  A list
+of IDs becomes a section map whose keys are the links, so every
+ID keeps its own line."
+  (let* ((changed (openstack--field-changed-p field value))
+         (parent-id (openstack--reference-parent-id field type id))
+         (values (if (stringp value) (list value) value)))
+    (cond
+     ((null values) "")
+     ((= (length values) 1)
+      (openstack--detail-reference field (car values) changed parent-id))
+     (t
+      (mapcar (lambda (item)
+                (cons (openstack--detail-reference field item changed
+                                                  parent-id)
+                      nil))
+              values)))))
 
 (defun openstack--record-list-p (value)
   "Return non-nil when VALUE is a non-empty list of hash tables."
@@ -2018,7 +2011,7 @@ VALUE is a hash table that maps a network name to a list of
 address records, as `openstack server show' reports `addresses'."
   (declare (side-effect-free t))
   (and (hash-table-p value)
-       (string-equal field "addresses")))
+       (string-equal-ignore-case field "addresses")))
 
 (defun openstack--address-strings (records)
   "Return the `addr' values of the address RECORDS, sorted.
@@ -2033,90 +2026,99 @@ address."
       (when addresses
         (sort addresses #'string<)))))
 
-(defun openstack--insert-addresses (field networks)
-  "Insert FIELD with NETWORKS, one network per indented line.
-NETWORKS is a hash of network name to address records.  The
-addresses of a network follow its name, sorted and separated by a
-comma, aligned one column past the longest network name.  The
-block is an `openstack-group' section, so `TAB' folds it."
-  (openstack--with-section openstack-group field
-    (insert (propertize (concat field ":") 'face 'openstack-field-name)
-            "\n")
-    (openstack--end-heading)
-    (let ((names nil))
-      (maphash (lambda (name _records) (push name names)) networks)
-      (setq names (sort names #'string<))
-      (let ((width (apply #'max 0 (mapcar #'string-width names))))
-        (dolist (name names)
-          (insert "  " (format (format "%%-%ds" width) name) ": "
-                  (or (mapconcat #'identity
-                                 (openstack--address-strings
-                                  (gethash name networks))
-                                 ", ")
-                      "-")
-                  "\n"))))))
+(defun openstack--detail-record-key (key)
+  "Return record or property KEY with the field-name face."
+  (if (stringp key)
+      (openstack--detail-text key 'openstack-field-name)
+    key))
 
-(defun openstack--insert-records (field records &optional indent)
-  "Insert FIELD, a list of RECORDS, as an indented block.
-INDENT, the number of leading spaces, defaults to 0.  Every key of
-every record follows on its own line, sorted by name, with a `- '
-marker before the first key of each record and the values aligned
-past the longest key.  A block at the start of a line is an
-`openstack-group' section; a nested block stays inside the section
-of its field.  Every record is an `openstack-record' section whose
-heading is its first key line, so `TAB' folds the rest of the
-record away."
-  (setq indent (or indent 0))
-  (let ((heading (concat field ":")))
-    (if (zerop indent)
-        (openstack--with-section openstack-group field
-          (insert (propertize heading 'face 'openstack-field-name) "\n")
-          (openstack--end-heading)
-          (openstack--insert-record-lines records indent))
-      (insert (make-string indent ?\s)
-              (propertize heading 'face 'openstack-field-name)
-              "\n")
-      (openstack--insert-record-lines records indent))))
-
-(defun openstack--insert-record-lines (records indent)
-  "Insert one `openstack-record' section per record of RECORDS.
-INDENT spaces lead every line of the block, and the keys of a
-record align across the whole block."
+(defun openstack--detail-records (records &optional previous)
+  "Return RECORDS as a detail section map.
+PREVIOUS is the matching record list of the last refresh, or nil.
+Each record gets a numbered key, and its keys are sorted and
+aligned by the map renderer."
   (let ((keys nil)
-        (index 0))
+        (index 0)
+        rows)
     (dolist (record records)
-      (maphash (lambda (key _value) (cl-pushnew key keys :test #'equal))
+      (maphash (lambda (key _value)
+                 (cl-pushnew key keys :test #'equal))
                record))
     (setq keys (sort keys #'string<))
-    (let ((width (apply #'max 0 (mapcar #'string-width keys))))
-      (dolist (record records)
-        (setq index (1+ index))
-        (openstack--with-section openstack-record index
-          (let ((first t))
-            (dolist (key keys)
-              (let ((value (gethash key record)))
-                (when value
-                  (insert (make-string (if first (+ indent 2) (+ indent 4))
-                                       ?\s))
-                  (when first (insert "- "))
-                  (insert (openstack--field-line key value nil width))
-                  (when first
-                    ;; The first key line is the heading of the record,
-                    ;; the remaining keys form its body.
-                    (openstack--end-heading))
-                  (setq first nil))))))))))
+    (dolist (record records)
+      (setq index (1+ index))
+      (let ((previous-record (and (openstack--record-list-p previous)
+                                  (nth (1- index) previous)))
+            fields)
+        (dolist (key keys)
+          (let* ((value (gethash key record))
+                 (changed (and value openstack--previous-data
+                               (not (and (hash-table-p previous-record)
+                                         (openstack--data-equal-p
+                                          value
+                                          (gethash key previous-record
+                                                   'openstack--missing)))))))
+            (when value
+              (push (cons (openstack--detail-record-key key)
+                          (openstack--detail-leaf key value changed))
+                    fields))))
+        (push (cons (number-to-string index) (nreverse fields)) rows)))
+    (nreverse rows)))
+
+(defun openstack--detail-properties (properties)
+  "Return PROPERTIES, a hash table, as a detail section map.
+Keys sort by name, and a record list value becomes a nested
+section map.  An empty hash table stays an empty section."
+  (let ((previous (and (hash-table-p openstack--previous-data)
+                       (openstack--hash-field openstack--previous-data
+                                             "properties")))
+        pairs)
+    (dolist (key (sort (hash-table-keys properties) #'string<))
+      (let* ((value (gethash key properties))
+             (previous-value (and (hash-table-p previous)
+                                  (gethash key previous)))
+             (changed (and openstack--previous-data
+                           (not (and (hash-table-p previous)
+                                     (openstack--data-equal-p
+                                      value
+                                      (gethash key previous
+                                               'openstack--missing)))))))
+        (push (cons (openstack--detail-record-key key)
+                    (if (openstack--record-list-p value)
+                        (openstack--detail-records value previous-value)
+                      (openstack--detail-leaf key value changed)))
+              pairs)))
+    (if pairs (nreverse pairs) (make-hash-table :test #'equal))))
+
+(defun openstack--detail-addresses (networks)
+  "Return NETWORKS as a detail section map.
+Each network key holds its sorted addresses separated by commas,
+or a dash when it holds none.  An empty hash table stays an empty
+section."
+  (let (pairs)
+    (maphash
+     (lambda (name records)
+       (push (cons name
+                   (or (let ((addresses (openstack--address-strings records)))
+                         (and addresses
+                              (mapconcat #'identity addresses ", ")))
+                       "-"))
+             pairs))
+     networks)
+    (if pairs
+        (sort pairs (lambda (a b) (string< (car a) (car b))))
+      (make-hash-table :test #'equal))))
 
 (defun openstack--row-kind (field value)
-  "Return the kind of the display row of FIELD with VALUE.
-`properties' marks the metadata hash table that closes the
-field table, `addresses' the hash of network name to address
-records of a server, `records' a list of hash tables,
-`references' a resource ID or a list of them, as
-`openstack-reference-fields' names it, and nil a plain field
-line."
+  "Return the kind of the detail value of FIELD with VALUE.
+`properties' marks the metadata hash table, `addresses' the hash
+of network name to address records of a server, `records' a list
+of hash tables, `references' a resource ID or a list of them, as
+`openstack-reference-fields' names it, and nil a plain field."
   (declare (side-effect-free t))
   (cond
-   ((and (hash-table-p value) (string-equal field "properties"))
+   ((and (hash-table-p value)
+         (string-equal-ignore-case field "properties"))
     'properties)
    ((openstack--address-list-p field value)
     'addresses)
@@ -2127,162 +2129,188 @@ line."
              (and (stringp value) (not (string-empty-p value)))))
     'references)))
 
-(defun openstack--render-fields (title id data fields)
-  "Insert a field table titled TITLE into the current buffer.
-ID, DATA and FIELDS behave as `openstack-render-fields' documents.
-The title line is an `openstack-title' section that holds the rest
-of the buffer, so `TAB' on it folds the whole table and every field
-line below it is a section of its own."
-  (let ((heading (format "%s: %s" title
-                         (or (and (hash-table-p data) (gethash "name" data))
-                             id))))
-    (openstack--with-section openstack-title heading
-      (insert heading "\n")
-      (openstack--end-heading)
-      (when id
-        (insert (propertize "ID" 'face 'openstack-field-name)
-                ": " (openstack--button-string
-                       (propertize id 'face 'openstack-id
-                                   'openstack-id id)
-                       (format "Open %s" id))
-                "\n\n"))
-      (when (hash-table-p data)
-        (let ((unshown (make-hash-table :test #'equal))
-              (properties nil)
-              (rows nil))
-          (cl-labels
-              ((add-row (field value)
-                 "Record FIELD with VALUE as a display row, or as PROPERTIES."
-                 (let ((kind (and value (openstack--row-kind field value))))
-                   (if (eq kind 'properties)
-                       (setq properties value)
-                     (push (list field value
-                                 (and id (string= field "id") id)
-                                 kind)
-                           rows)))))
-            (maphash (lambda (key _value) (puthash key t unshown)) data)
-            (dolist (field fields)
-              (remhash field unshown)
-              (let ((value (gethash field data)))
-                (when value
-                  (add-row field value))))
-            (let ((remaining nil))
-              (maphash (lambda (key _value) (push key remaining)) unshown)
-              (dolist (field (sort remaining #'string<))
-                (add-row field (gethash field data)))))
-          (setq rows (nreverse rows))
-          (let ((width (apply #'max 0
-                              (mapcar (lambda (row)
-                                        (string-width (nth 0 row)))
-                                      rows))))
-            (dolist (row rows)
-              (pcase (nth 3 row)
-                ('records
-                 (openstack--insert-records (nth 0 row) (nth 1 row)))
-                ('addresses
-                 (openstack--insert-addresses (nth 0 row) (nth 1 row)))
-                ('references
-                 (openstack--insert-references (nth 0 row) (nth 1 row) width))
-                (_
-                 (openstack--insert-field
-                  (nth 0 row) (nth 1 row) (nth 2 row) width)))))
-          (when properties
-            (openstack--insert-properties properties)))))))
+(defun openstack--detail-value (field value type id)
+  "Return FIELD with VALUE as a detail map value.
+TYPE and ID describe the current resource."
+  (pcase (openstack--row-kind field value)
+    ('properties (openstack--detail-properties value))
+    ('addresses (openstack--detail-addresses value))
+    ('records (openstack--detail-records
+               value
+               (and (hash-table-p openstack--previous-data)
+                    (openstack--hash-field openstack--previous-data field))))
+    ('references (openstack--detail-references field value type id))
+    (_ (openstack--detail-leaf field value
+                               (openstack--field-changed-p field value)))))
 
-(defun openstack-render-fields-to-string (title id data fields)
-  "Return a field table titled TITLE as a string.
-ID identifies the resource in the header (nil in collection
-buffers); DATA is the parsed `RESOURCE show' JSON and FIELDS
-the list of fields shown first, in that order.  Fields missing
-from the data are skipped; every remaining field follows,
-sorted by name, and nested values render as JSON.  Every value
-starts at one column, one space past the longest field name, so
-the table lines up.  A hash-table `properties' value is the
-last entry and prints as an indented `key: value' block; a
-`locations' list of hash tables prints as an indented block of
-records; a field named in `openstack-reference-fields' prints
-one referenced ID per line.  The text carries the same faces and
-`openstack-id' properties as the buffer view, because
-`openstack-render-fields' writes the same lines; it carries no
-section property, because that needs an object in a live
-buffer."
+(defun openstack--detail-drop-field (keys field)
+  "Return KEYS without a key that matches FIELD ignoring case."
+  (cl-remove-if (lambda (key)
+                  (and (stringp key)
+                       (string-equal-ignore-case key field)))
+                keys))
+
+(defun openstack--detail-map (type id data fields &optional parent-id)
+  "Return the detail map of resource TYPE with ID and DATA.
+FIELDS names the fields shown first; the rest follow sorted by
+name.  The map starts with Name and ID fields when DATA and ID
+hold them.  PARENT-ID is the parent ID of the resource, if any."
+  (let* ((data (and (hash-table-p data) data))
+         (id (or id (and data (openstack-resource-id data))))
+         (name (and data (openstack-resource-name data)))
+         (remaining (if data
+                        (sort (copy-sequence (hash-table-keys data))
+                              #'string<)
+                      nil))
+         entries)
+    (when name
+      (push (cons "Name"
+                  (openstack--detail-leaf
+                   "name" name (openstack--field-changed-p "name" name)))
+            entries)
+      (setq remaining (openstack--detail-drop-field remaining "name")))
+    (when id
+      (let* ((previous (and (hash-table-p openstack--previous-data)
+                            (openstack-resource-id openstack--previous-data)))
+             (changed (and previous (not (equal id previous))))
+             (help (format "Open %s" id))
+             (button (openstack--button-string
+                      (propertize (openstack--detail-leaf "id" id changed)
+                                  'openstack-id id
+                                  'openstack-ref-type type
+                                  'openstack-ref-parent parent-id)
+                      help)))
+        (push (cons "ID"
+                    (openstack--detail-link button type id parent-id))
+              entries))
+      (setq remaining (openstack--detail-drop-field remaining "id")))
+    (dolist (field fields)
+      (let ((key (cl-find-if
+                  (lambda (candidate)
+                    (and (stringp candidate)
+                         (string-equal-ignore-case candidate field)))
+                  remaining)))
+        (when key
+          (setq remaining (cl-remove-if
+                           (lambda (candidate) (equal candidate key))
+                           remaining))
+          (let ((value (and data (gethash key data))))
+            (when value
+              (push (cons key (openstack--detail-value key value
+                                                       type id))
+                    entries))))))
+    (dolist (key remaining)
+      (let ((value (and data (gethash key data))))
+        (when value
+          (push (cons key (openstack--detail-value key value type id))
+                entries))))
+    (nreverse entries)))
+
+(cl-defmethod list-row-details ((row openstack-detail-row))
+  "Return the detail map of the show row ROW."
+  (let ((openstack-value-formatters (openstack-detail-row-formatters row)))
+    (openstack--detail-map (openstack-detail-row-type row)
+                           (openstack-detail-row-id row)
+                           (openstack-detail-row-data row)
+                           (openstack-detail-row-fields row)
+                           (openstack-detail-row-parent-id row))))
+
+(cl-defmethod list-row-details ((row openstack-list-row))
+  "Return the detail map of the collection row ROW."
+  (let* ((type (openstack-list-row-type row))
+         (definition (openstack-resource-definition type))
+         (fields (and definition (openstack-resource-fields type)))
+         (parent (or (openstack-list-row-parent-id row)
+                     (openstack-list-row-scope-parent-id row)
+                     (openstack-list--scope-parent-id type)))
+         (openstack-value-formatters
+          (plist-get definition :value-formatters)))
+    (openstack--detail-map type
+                           (openstack-list-row-id row)
+                           (openstack-list-row-data row)
+                           fields
+                           parent)))
+
+(defun openstack--detail-map-string (map)
+  "Return MAP rendered as the text of a detail buffer."
   (with-temp-buffer
-    (let ((openstack--section-context nil))
-      (openstack--render-fields title id data fields))
-    (buffer-string)))
+    (list-detail-mode)
+    (setq-local list-detail-row
+                (openstack-detail-row-create :key "render"))
+    (list-detail-render (or map (make-hash-table :test #'equal)))
+    (let ((text (buffer-substring (point-min) (point-max)))
+          (position 0))
+      (remove-text-properties 0 (length text)
+                              '(magit-section nil keymap nil) text)
+      (while (< position (length text))
+        (let ((next (or (next-single-property-change position 'face text)
+                        (length text))))
+          (when (eq (get-text-property position 'face text)
+                    'list-detail-label)
+            (put-text-property position next 'face
+                               'openstack-field-name text)
+            (put-text-property position next 'font-lock-face
+                               'openstack-field-name text))
+          (setq position next)))
+      text)))
 
-(defun openstack-render-fields (title id data fields)
-  "Insert a field table titled TITLE into the current buffer.
-ID identifies the resource in the header (nil in collection
-buffers); DATA is the parsed `RESOURCE show' JSON and FIELDS
-the list of fields shown first, in that order.  Derived resource
-modes call this from their `openstack-render-function' with their
-own field order.  The text, its faces and its `openstack-id'
-properties match `openstack-render-fields-to-string', and every
-field line is a `magit-section' section inside an
-`openstack-title' section, so `TAB', the section motion commands
-and `imenu' read the same tree."
-  (openstack--insert-root
-   (lambda () (openstack--render-fields title id data fields))))
+(defun openstack--render-detail (row)
+  "Install ROW as `list-detail-row' and render its detail map.
+Keep the point, column and window start of every window that shows
+the buffer."
+  (let* ((windows (openstack--window-records))
+         (starts (mapcar (lambda (window)
+                           (cons window (window-start window)))
+                         (get-buffer-window-list (current-buffer) nil t)))
+         (section (magit-current-section))
+         (ident (and section (magit-section-ident section)))
+         (column (current-column)))
+    (setq-local list-detail-row row)
+    (list-detail-render)
+    (if (and ident
+             (when-let* ((current (magit-current-section)))
+               (equal (magit-section-ident current) ident)))
+        (move-to-column column)
+      (goto-char (point-min)))
+    (openstack--restore-window-points windows)
+    (dolist (entry starts)
+      (when (window-live-p (car entry))
+        (set-window-start (car entry)
+                          (min (cdr entry) (point-max)))))
+    (set-buffer-modified-p nil)))
 
 (defun openstack-resource-render (type data &optional id)
   "Return the display text of resource TYPE with DATA as a string.
 DATA is the parsed JSON of `openstack-resource-show', or nil.  ID
-names the resource in the header; it defaults to the id field of
-DATA, then to its name field.  The field order and the value
-formatters come from the definition, so this function and the show
-mode of TYPE write the same text.  Signal
-`openstack-resource-error' for an unknown TYPE."
+names the resource; it defaults to the id field of DATA, then to
+its name field.  The field order and the value formatters come
+from the definition, so this function and the show mode of TYPE
+write the same text.  Signal `openstack-resource-error' for an
+unknown TYPE."
   (let* ((definition (openstack--definition-or-error type))
          (formatters (plist-get definition :value-formatters))
-         (title (or (plist-get definition :title) (capitalize type)))
          (id (or id
                  (openstack-resource-id data)
                  (openstack-resource-name data))))
     (let ((openstack-value-formatters formatters))
-      (openstack-render-fields-to-string
-       title id data (openstack-resource-fields type)))))
-
-;;; Section commands
-
-;; The renderers build the tree with `magit-section', so the fold and
-;; motion commands come from `magit-section-mode-map': `TAB' folds the
-;; section at point, `n' and `M-n' (and `M-p') move between sections,
-;; `^' goes to the parent and `1' to `4' show that many levels.  The
-;; renderer writes the sections, so no command here keeps a fold of its
-;; own.
-
-(defun openstack--section-of-type (type &optional value)
-  "Return the section of TYPE with VALUE, or nil.
-VALUE defaults to any value, and TYPE matches the section type of a
-`magit-section' object.  Return nil in a buffer without a tree."
-  (let (found)
-    (when (bound-and-true-p magit-root-section)
-      (magit-map-sections
-       (lambda (section)
-         (when (and (eq (oref section type) type)
-                    (or (null value) (equal (oref section value) value)))
-           (setq found section)))
-       magit-root-section))
-    found))
+      (openstack--detail-map-string
+       (openstack--detail-map type id data
+                              (openstack-resource-fields type))))))
 
 ;;; Imenu
 
 (defun openstack--imenu-index ()
-  "Return an imenu index of the title, the fields and the blocks.
-The entries come from the section tree that the renderers build, so
-`imenu' jumps to a field or a block and `which-function-mode'
-names it at point.  A record row stays out of the index, because
-its keys repeat across records."
+  "Return an imenu index of the top-level fields and sections."
   (let (index)
     (when (bound-and-true-p magit-root-section)
       (magit-map-sections
        (lambda (section)
-         (when (memq (oref section type)
-                     '(openstack-title openstack-field openstack-group))
-           (push (cons (format "%s" (oref section value))
-                       (oref section start))
-                 index)))
+         (let ((value (oref section value)))
+           (when (and (consp value) (= (length value) 1))
+             (push (cons (substring-no-properties
+                          (format "%s" (car value)))
+                         (oref section start))
+                   index))))
        magit-root-section))
     (sort index (lambda (a b) (< (cdr a) (cdr b))))))
 
@@ -2331,7 +2359,7 @@ over the parent's own `revert-buffer-function'."
     (auto-revert-mode 1)))
 
 ;;;###autoload
-(define-derived-mode openstack-mode magit-section-mode
+(define-derived-mode openstack-mode list-detail-mode
   "OpenStack Resource"
   "Display an OpenStack resource in the current buffer.
 This is the base mode for OpenStack resource display.  It
@@ -2343,26 +2371,24 @@ modes; they inherit the ID handling and only override fetching
 and rendering by setting `openstack-fetch-function' and
 `openstack-render-function' to their own functions.
 
-The renderers build a tree of `magit-section' objects: the title
-and its field table form one section, every field line a section
-of its own and a block such as `properties' or a record list a
-group.  `TAB' folds the section at point, `n' and `M-n' (and
-`M-p') move between sections, `^' goes to the parent section and
-`1' to `4' show that many levels.  A refresh restores both the
-fold and the point of every section by its ident.
+The buffer prints the detail map of its row through
+`list-detail-mode': `TAB' folds the section at point, `n' and
+`M-n' (and `M-p') move between sections, `^' goes to the parent
+section and `1' to `4' show that many levels.  A refresh restores
+both the fold and the point of every section by its key path.
 
-The renderers also attach an `openstack-id' text property to the
-ID field lines, to the IDs of an `openstack-reference-fields'
-field and to the rows of collection buffers: RET or `mouse-2'
-there opens the resource with the buffer-local
-`openstack-show-command'; `openstack-display-at-point' carries it
-out."
+The detail renderer attaches an `openstack-id' text property to the
+ID field, to the IDs of an `openstack-reference-fields' field and
+to the rows of collection buffers: RET or `mouse-2' there opens the
+resource with the buffer-local `openstack-show-command';
+`openstack-display-at-point' carries it out."
   :group 'openstack
   ;; Entering the mode again (a derived mode superseding this one,
   ;; or `openstack-display' on an existing buffer) replaces the
   ;; fetcher and renderer: cancel any in-flight fetch so the buffer
   ;; starts from a clean slate.
   (openstack--init-display-buffer)
+  (setq-local openstack-render-manages-buffer t)
   (setq-local imenu-create-index-function #'openstack--imenu-index)
   ;; The parent mode sets `truncate-lines' so a Magit buffer clips its
   ;; lines.  A field value runs long, so this buffer wraps instead and
@@ -2372,12 +2398,10 @@ out."
   ;; `openstack--init-display-buffer' moves it to the temporary
   ;; directory, so its value belongs to no buffer.
   (setq-local list-buffers-directory nil)
-  ;; The renderer inserts once and the buffer then only reads, so the
-  ;; section positions need no marker.  The heading never carries a
-  ;; child count: that rewrite would move the positions of the children
-  ;; that already recorded theirs.
-  (setq-local magit-section-inhibit-markers t)
-  (setq-local magit-section-show-child-count nil)
+  ;; Field labels inherit the custom OpenStack field-name face.
+  (setq-local face-remapping-alist
+              (cons '(list-detail-label . openstack-field-name)
+                    (copy-sequence face-remapping-alist)))
   ;; A resource buffer bookmarks its ID; a collection buffer has none.
   (setq-local bookmark-make-record-function
               #'openstack--bookmark-make-record))
@@ -2853,6 +2877,8 @@ of a row without an ID or name."
      :id id
      :data data
      :parent-id parent-id
+     :scope-parent-id (and (null parent-key)
+                           (openstack-list--scope-parent-id type))
      :expandable (and (null parent-key)
                       (openstack-list--child-types type)
                       t))))
@@ -2884,10 +2910,8 @@ by xref and by commands that read the row text."
          (entry (and type (openstack-resource-type type)))
          (openstack--display-parent
           (or (openstack-list-row-parent-id row)
-              (and type openstack-list--scope
-                   (equal (plist-get openstack-list--scope :type)
-                          (openstack-resource-parent-type type))
-                   (plist-get openstack-list--scope :id)))))
+              (openstack-list-row-scope-parent-id row)
+              (openstack-list--scope-parent-id type))))
     (cond
      ((null type) (funcall openstack-show-command id))
      (entry (funcall (nth 2 entry) id))
@@ -3779,13 +3803,21 @@ This is the value of `openstack-fetch-function' in `%s'."
                                       '(openstack--show-parent))))
 
        (defun ,render (id data)
-         ,(openstack-define-resource--doc "Insert the display of %s ID with DATA into the buffer.
-DATA is the parsed `openstack %s show' JSON, rendered by
-`openstack-render-fields' with the field order of `%s'.  This is
-the value of `openstack-render-function' in `%s'."
+         ,(openstack-define-resource--doc "Render the detail map of %s ID with DATA.
+DATA is the parsed `openstack %s show' JSON.  The row carries
+the field order of `%s' and the value formatters of the
+definition, so `list-detail-render' prints the fields in one
+column.  This is the value of `openstack-render-function' in `%s'."
                   type cli fields-var mode)
-         (let ((openstack-value-formatters ',value-formatters))
-           (openstack-render-fields ,title id data ,fields-var)))
+         (openstack--render-detail
+          (openstack-detail-row-create
+           :key (list ,type id)
+           :type ,type
+           :id id
+           :data data
+           :fields ,fields-var
+           :formatters ',value-formatters
+           :parent-id openstack--show-parent)))
 
        (defun ,display (id)
          ,(openstack-define-resource--doc "Display the OpenStack %s with ID in a dedicated buffer.
@@ -3944,6 +3976,7 @@ name, no scope and no arguments of its own."
               :list-arguments-variable ',list-arguments-var
               :list-prefix-arguments ',list-prefix-arguments
               :show-arguments ',show-arguments
+              :value-formatters ',value-formatters
               :parent ',parent
               :mode ',mode
               :display ',display

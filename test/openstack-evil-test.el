@@ -97,9 +97,8 @@ the show minor mode of this file instead of each generated mode."
                  (concat "{\"name\": \"ubuntu\", "
                          "\"properties\": {\"arch\": \"x86_64\"}}")
                  :object-type 'hash-table :array-type 'list)))
-      (openstack-render-fields "Image" "img-1" data '("name")))
-    (let ((properties (openstack--section-of-type 'openstack-group
-                                                  "properties")))
+      (openstack-test--render-detail "Image" "img-1" data '("name")))
+    (let ((properties (openstack-test--section '("properties"))))
       (should properties)
       (should (seq-some (lambda (handler)
                           (memq 'openstack-evil-show-mode (car handler)))

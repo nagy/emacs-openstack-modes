@@ -47,7 +47,7 @@
                 "\"created_at\": \"2026-01-01T00:00:00Z\"}")
        :show-missing ("host_status" "image" "updated_at")
        :show-nested (("flavor" . "{\"id\":\"1\",\"name\":\"m1.small\"}"))
-       :show-blocks (("addresses" . "^  public: +10\\.0\\.0\\.5$"))
+       :show-blocks (("addresses" . "^public +10\\.0\\.0\\.5$"))
        :show-unlisted ("aaa_first" "custom_field" "zzz_last")
        :list-json
        ,(concat "[{\"ID\": \"id-1\", \"Name\": \"web-1\", "
@@ -74,7 +74,7 @@
                 "\"zzz_extra\": \"late\", "
                 "\"created_at\": \"2026-01-01T00:00:00Z\"}")
        :show-missing ("updated_at")
-       :show-blocks (("attachments" . "^    server_id: srv-1$"))
+       :show-blocks (("attachments" . "^  server_id +srv-1$"))
        :show-unlisted ("zzz_extra")
        :list-json
        ,(concat "[{\"ID\": \"vol-1\", \"Name\": \"data-1\", "
@@ -131,7 +131,6 @@
                 "\"zzz_extra\": \"late\", "
                 "\"created_at\": \"2026-01-01T00:00:00Z\"}")
        :show-missing ("updated_at")
-       :show-nested (("subnets" . "subnet-1"))
        :show-references (("subnets" . ("subnet-1" "subnet-2")))
        :show-unlisted ("zzz_extra")
        :list-json
@@ -220,7 +219,7 @@
                 "\"created_at\": \"2026-01-01T00:00:00Z\"}")
        :show-missing ("updated_at")
        :show-nested (("dns_nameservers" . "8.8.8.8, 1.1.1.1"))
-       :show-blocks (("allocation_pools" . "^  - end: +10\\.0\\.0\\.99$"))
+       :show-blocks (("allocation_pools" . "^  end +10\\.0\\.0\\.99$"))
        :show-unlisted ("zzz_extra")
        :list-json
        ,(concat "[{\"ID\": \"subnet-1\", \"Name\": \"private-subnet\", "
@@ -251,7 +250,7 @@
                 "\"created_at\": \"2026-01-01T00:00:00Z\"}")
        :show-missing ("updated_at")
        :show-references (("security_group_ids" . ("sg-1" "sg-2")))
-       :show-blocks (("fixed_ips" . "^  - ip_address: 10\\.0\\.0\\.5$"))
+       :show-blocks (("fixed_ips" . "^  ip_address +10\\.0\\.0\\.5$"))
        :show-unlisted ("zzz_extra")
        :list-json
        ,(concat "[{\"ID\": \"port-1\", \"Name\": \"\", "
@@ -288,8 +287,8 @@
                 "\"created_at\": \"2026-01-01T00:00:00Z\"}")
        :show-missing ("updated_at")
        :show-nested (("external_gateway_info" . "{\"network_id\""))
-       :show-blocks (("interfaces_info" . "^  - ip_address: 10\\.0\\.0\\.1$")
-                     ("routes" . "^  - destination: 0\\.0\\.0\\.0/0$"))
+       :show-blocks (("interfaces_info" . "^  ip_address +10\\.0\\.0\\.1$")
+                     ("routes" . "^  destination +0\\.0\\.0\\.0/0$"))
        :show-unlisted ("zzz_extra")
        :list-json
        ,(concat "[{\"ID\": \"router-1\", \"Name\": \"main\", "
@@ -349,7 +348,7 @@
                 "\"created_at\": \"2026-01-01T00:00:00Z\"}")
        :show-missing ("updated_at")
        :show-nested (("tags" . "team-a"))
-       :show-blocks (("rules" . "^  - direction: +ingress$"))
+       :show-blocks (("rules" . "^  direction +ingress$"))
        :show-unlisted ("zzz_extra")
        :list-json
        ,(concat "[{\"ID\": \"sg-1\", \"Name\": \"default\", "
@@ -395,7 +394,7 @@
        :show-references (("pools" . ("pool-1"))
                          ("listeners" . ("listener-1")))
        :show-blocks (("additional_vips"
-                      . "^  - ip_address: 10\\.0\\.0\\.11$"))
+                      . "^  ip_address +10\\.0\\.0\\.11$"))
        :show-unlisted ("zzz_extra")
        :list-json
        ,(concat "[{\"id\": \"lb-1\", \"name\": \"public-lb\", "
@@ -693,7 +692,7 @@ command does, answers too."
   (delq nil
         (mapcar (lambda (field)
                   (let ((pos (string-match
-                              (concat "^" (regexp-quote field) ": ") text)))
+                              (concat "^" (regexp-quote field) ": +") text)))
                     (and pos (cons field pos))))
                 fields)))
 
@@ -705,6 +704,8 @@ command does, answers too."
     (with-temp-buffer
       (funcall mode)
       (should (derived-mode-p 'openstack-mode))
+      (should (derived-mode-p 'list-detail-mode))
+      (should openstack-render-manages-buffer)
       (should (eq openstack-fetch-function
                   (openstack-resource-test--name type "openstack-%s--fetch")))
       (should (eq openstack-render-function
@@ -758,20 +759,23 @@ command does, answers too."
 
 (openstack-resource-test--def-type-tests render-shows-ordered-fields
   (let ((render (openstack-resource-test--name type "openstack-%s--render"))
-        (id (plist-get fixture :show-id)))
+        (id (plist-get fixture :show-id))
+        (data (openstack-resource-test--parse
+               (plist-get fixture :show-json))))
     (with-temp-buffer
       (let ((inhibit-read-only t))
-        (funcall render id
-                 (openstack-resource-test--parse
-                  (plist-get fixture :show-json))))
+        (funcall render id data))
       (let* ((text (buffer-string))
              (fields (plist-get (openstack-resource-test--definition type)
                                 :fields))
              (positions (openstack-resource-test--positions fields text)))
-        (should (string-match-p
-                 (concat "^" (openstack-resource-test--title type) ": ")
-                 text))
-        (should (string-match-p (concat "^ID: " (regexp-quote id) "$")
+        (when-let* ((name (openstack-resource-name data)))
+          (should (string-match-p
+                   (concat "^Name: +"
+                           (regexp-quote (if (string-empty-p name) "-" name))
+                           "$")
+                   text)))
+        (should (string-match-p (concat "^ID: +" (regexp-quote id) "$")
                                 text))
         ;; Listed fields keep their order.
         (should (> (length positions) 1))
@@ -782,32 +786,28 @@ command does, answers too."
               (unlisted nil))
           (dolist (field (plist-get fixture :show-unlisted))
             (let ((pos (string-match
-                        (concat "^" (regexp-quote field) ": ") text)))
+                        (concat "^" (regexp-quote field) ": +") text)))
               (should pos)
               (should (> pos last-listed))
               (push pos unlisted)))
           (should (equal unlisted (sort unlisted #'<)))
-          ;; A hash-table `properties' value closes the table as an
-          ;; indented, sorted block instead of a JSON dump.
+          ;; A hash-table `properties' value prints a sorted section.
           (when-let* ((properties (plist-get fixture :show-properties)))
-            (let ((first-property nil)
-                  (previous nil)
-                  (last-body (apply #'max
-                                    (append (mapcar #'cdr positions)
-                                            unlisted))))
-              (should (string-match-p "^properties:$" text))
+            (let ((previous nil))
+              (should (string-match-p
+                       (concat "^properties ("
+                               (number-to-string (length properties))
+                               ")$")
+                       text))
               (dolist (entry properties)
                 (let ((pos (string-match
-                            (concat "^  " (regexp-quote (car entry)) ": +"
+                            (concat "^" (regexp-quote (car entry)) " +"
                                     (regexp-quote (cdr entry)) "$")
                             text)))
                   (should pos)
-                  (if previous
-                      (should (> pos previous))
-                    (setq first-property pos))
+                  (when previous (should (> pos previous)))
                   (setq previous pos)))
-              (should (> first-property last-body))
-              (should-not (string-match-p "^properties: {" text)))))
+              (should-not (string-match-p "^properties {" text)))))
         ;; A field formatter rewrites the show value only.
         (dolist (entry (plist-get fixture :show-values))
           (should (string-match-p
@@ -817,7 +817,7 @@ command does, answers too."
         ;; Missing fields are skipped.
         (dolist (field (plist-get fixture :show-missing))
           (should-not (string-match-p
-                       (concat "^" (regexp-quote field) ": ") text)))
+                       (concat "^" (regexp-quote field) ": +") text)))
         ;; Nested values render as JSON, a list of plain values as
         ;; comma-separated text.
         (dolist (entry (plist-get fixture :show-nested))
@@ -836,8 +836,7 @@ command does, answers too."
       (let ((inhibit-read-only t))
         (funcall render id nil))
       (should (string-match-p
-               (concat "^" (openstack-resource-test--title type) ": "
-                       (regexp-quote id) "$")
+               (concat "^ID: +" (regexp-quote id) "$")
                (buffer-string))))))
 
 (openstack-resource-test--def-type-tests render-references-per-line
@@ -853,26 +852,18 @@ command does, answers too."
           (let ((field (car entry))
                 (values (cdr entry))
                 (text (buffer-string)))
-            (should (string-match-p
-                     (concat "^" (regexp-quote field) ": +"
-                             (regexp-quote (car values)) "$")
-                     text))
-            (should-not (string-match-p (concat "^" (regexp-quote field)
-                                                ": .*,")
-                                        text))
-            ;; Every ID of the list starts its own line, and the later
-            ;; ones line up under the first.
-            (goto-char (point-min))
-            (search-forward (car values))
-            (let ((column (current-column)))
-              (dolist (value (cdr values))
-                (should (string-match-p (concat "^ +"
-                                                (regexp-quote value)
-                                                "$")
-                                        text))
-                (goto-char (point-min))
-                (search-forward value)
-                (should (= (current-column) column))))
+            (if (= (length values) 1)
+                (should (string-match-p
+                         (concat "^" (regexp-quote field) ": +"
+                                 (regexp-quote (car values)) "$")
+                         text))
+              (should (string-match-p
+                       (concat "^" (regexp-quote field) " ("
+                               (number-to-string (length values)) ")")
+                       text))
+              (should-not (string-match-p
+                           (concat "^" (regexp-quote field) ": .*,")
+                           text)))
             (dolist (value values)
               (goto-char (point-min))
               (search-forward value)
@@ -900,8 +891,7 @@ command does, answers too."
                  (with-current-buffer buf
                    (should (derived-mode-p mode))
                    (should (string-match-p
-                            (concat "^" (openstack-resource-test--title type)
-                                    ": ")
+                            (concat "^ID: +" (regexp-quote id) "$")
                             (buffer-string)))
                    (should (null openstack--last-error)))))
            (let ((buf (get-buffer

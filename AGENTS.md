@@ -37,6 +37,12 @@ tests do.
   and interaction (the modes). The data layer writes no buffer, reads no
   buffer-local variable and loads no mode library.
   `test/openstack-data-test.el` asserts that load rule.
+- A resource show buffer derives from `list-detail-mode`. Its row is an
+  `openstack-detail-row` that includes `list-row` and answers
+  `list-row-details`; a collection row answers the same map through the shared
+  builder. Use the typed value protocol of `list-mode-value` for links and
+  faces. The console log is the only raw-text renderer and opts out with
+  `openstack-render-manages-buffer` nil.
 - `openstack.el` is the entry library and the package name. The optional layers
   (`openstack-xref`, `openstack-url`, `ol-openstack`, `openstack-evil`) stay out
   of it.
@@ -85,8 +91,8 @@ tests do.
 - Every file opens with a `;;; Commentary:` that states the rules of that file
   and the contract of its main entry points.
 - Keep the full AGPL-3.0-or-later header in every `.el` file.
-- Let a derived mode inherit the ID handling, the keymap, the sections and the
-  bookmark support. Set `openstack-fetch-function` and
+- Let a derived mode inherit the ID handling, the keymap, the detail map
+  rendering and the bookmark support. Set `openstack-fetch-function` and
   `openstack-render-function` instead of copying the base mode.
 
 ## Open work

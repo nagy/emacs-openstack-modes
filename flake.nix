@@ -55,10 +55,11 @@
             name = "openstack";
 
             # list-mode is a real dependency of openstack-mode.el, so it
-            # travels with the package and its users; magit-section backs the
-            # show buffers.  openstack-evil.el is an optional layer: the build
-            # needs evil to byte-compile and test that file, but a user who
-            # never loads it must not install it.
+            # travels with the package and its users; its detail layer backs
+            # the show buffers and magit-section supplies their section entries.
+            # openstack-evil.el is an optional layer: the build needs evil to
+            # byte-compile and test that file, but a user who never loads it
+            # must not install it.
             packageRequires = [
               inputs.emacs-list-mode.packages.${system}.default
               pkgs.emacsPackages.magit-section

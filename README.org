@@ -95,7 +95,7 @@ Try this short tour:
 
 1. Press =n= and =p= to move between rows.
 2. Press =RET= on =web-1= to open its show buffer.
-3. Press =TAB= on a field or nested block to fold it, and =TAB= again to unfold it.
+3. Press =TAB= on a section such as =properties= or a reference list to fold it, and =TAB= again to unfold it.
 4. Press =J= to inspect the fetched JSON, then =q= to leave the JSON buffer.
 5. Press =c= to copy the server ID.
 6. Press =p= to return to the buffer that opened the server.
@@ -137,8 +137,8 @@ See [[*Supported resources][Supported resources]] for the complete command list.
 
 A *list buffer* displays one resource type as a table.
 Its rows can expand to show child resources, and =RET= opens the resource at point.
-A *show buffer* displays one resource as a tree of sections.
-Its fields, references, and nested records can be folded, followed, and refreshed.
+A *show buffer* displays one resource as a detail map rendered by =list-detail-mode=.
+Its fields, references, and nested records are aligned lines and foldable sections that can be followed and refreshed.
 
 Both kinds of buffer fetch asynchronously, so the client does not block Emacs.
 
@@ -254,12 +254,14 @@ The common keys are:
 | =g=                  | Refresh (=gr= with the Evil integration)     |
 | =q=                  | Quit the window                              |
 
-The title holds the field table, every field line is a section, and =properties=, =addresses=, and record blocks are groups.
+The show buffer is a detail map rendered through =list-detail-mode=.
+=Name= and =ID= come first, the ordered fields follow, and =properties=, =addresses=, and record lists are foldable sections with counted entries.
+A reference list is a foldable section with one link per item, and a single reference is a field link.
 Long values wrap.
-A refresh preserves point and folds by section identity, so new data does not reopen a folded block.
+A refresh preserves point and folds by key path, so new data does not reopen a folded block.
 
 The command behind =p= is =openstack-pop=.
-ID field lines and references are =openstack-object= buttons too, and a single click follows one in a show buffer.
+The ID field and references are =openstack-object= buttons too, and a single click follows one in a show buffer.
 
 A show bookmark stores the resource ID and mode, so a jump reopens the same resource.
 
@@ -567,17 +569,17 @@ A server in =BUILD= therefore refreshes often, while an =ACTIVE= server stays ch
 ** Rendering and faces
 
 Every face inherits a standard face, so a theme needs no OpenStack-specific setup.
-Field names use =openstack-field-name=, fetch errors =openstack-error=, changed values =openstack-field-changed=, dates =openstack-date= (inheriting =org-date=), and resource IDs =openstack-id= (inheriting =marginalia-number=).
-The ID face covers the ID line of a show buffer, its =id= field, and the ID column of a list.
+Field labels use =openstack-field-name=, fetch errors =openstack-error=, changed values =openstack-field-changed=, dates =openstack-date= (inheriting =org-date=), and resource IDs =openstack-id= (inheriting =marginalia-number=).
+The ID face covers the ID field of a show buffer and the ID column of a list.
 The default date fields are =created_at=, =updated_at=, =launched_at=, =terminated_at=, =deleted_at=, and =timestamp=.
 Setting =openstack-date-fields= to nil renders dates with the default face.
 
-A =properties= hash table prints as an indented =key: value= block sorted by key instead of one JSON dump.
+A =properties= hash table prints as a foldable section sorted by key instead of one JSON dump.
 This covers Glance image properties, Swift container properties, and the Glance =locations= list.
-A list of records prints one indented record per item, as for volume =attachments= and server =security_groups=.
-Server =addresses= print one network per line with sorted, comma-separated addresses.
+A list of records prints as numbered foldable sections, as for volume =attachments= and server =security_groups=.
+Server =addresses= print as a foldable section with one network per item and sorted, comma-separated addresses.
 A list of plain values prints as comma-separated text, so image =tags= read =subnet-1, subnet-2= instead of a JSON array.
-A field named by =openstack-reference-fields= prints its IDs one per line, and a single-ID field prints one link.
+A field named by =openstack-reference-fields= prints a single ID as a link and a list of IDs as a foldable section whose items are links.
 
 A field whose value differs from the previous refresh shows =openstack-field-changed=.
 Unchanged refreshes are skipped, so the mark appears only on a real change.
@@ -674,6 +676,7 @@ The display layer turns data into text without a buffer, using the field order, 
 
 The table string carries the list-mode columns, numeric right alignment, and empty placeholder.
 It has no faces.
+The show string is the detail map layout: =Name= and =ID= first, then the fields in one column, with container values as sections.
 
 The same split covers buffers:
 
@@ -752,7 +755,7 @@ The optional keys are:
 | Key                      | Meaning                                                           |
 |--------------------------+-------------------------------------------------------------------|
 | =:cli=                   | Client command when it differs from the type                      |
-| =:title=                 | Show-buffer title and mode name; defaults to the capitalized type |
+| =:title=                 | Mode name and buffer-name label; defaults to the capitalized type |
 | =:url-suffix=            | Trailing dashboard path segments                                  |
 | =:list-arguments=        | Extra arguments for =RESOURCE list=                               |
 | =:list-prefix-arguments= | Extra list arguments when the display command gets a prefix       |
@@ -768,7 +771,7 @@ The order of the forms is the order of that table.
 =openstack-mode.el= ends with an autoloaded =require= of the resource file, so an installed package fills the registry at startup.
 
 =openstack-mode= is the base show mode.
-It keeps a buffer-local =openstack--id=, renders a minimal resource view, and provides ID handling.
+It keeps a buffer-local =openstack--id=, renders a minimal detail map, and provides ID handling.
 Resource-specific modes derive from it and set =openstack-fetch-function= and =openstack-render-function=.
 The generated fetcher wraps =openstack-show-fetch= with its type, and =openstack-show-fetch= calls =openstack-resource-show-async=.
 A mode and a library consumer therefore read through the same definition, and no generated mode carries its own type string.
@@ -812,7 +815,7 @@ The JSON view does the same.
 | =openstack-data.el=      | Data layer: resource registry, sync and async show/list, cache, and accessors    |
 | =openstack-error.el=     | Package-wide parent condition =openstack-error=                                  |
 | =openstack-evil.el=      | Optional Evil bindings for show and list buffers                                 |
-| =openstack-mode.el=      | Display layer: section-based base mode, collection base mode, and resource macro |
+| =openstack-mode.el=      | Display layer: detail-map base mode, collection base mode, and resource macro    |
 | =openstack-read.el=      | ID completion and type and name lookups                                          |
 | =openstack-resources.el= | Resource types, one macro call each                                              |
 | =openstack-url.el=       | =openstack:= URL scheme for =browse-url=                                         |

@@ -28,6 +28,32 @@
 
 (require 'ert)
 
+;;; Rendering
+
+(defun openstack-test--render-detail (title id data &optional fields formatters)
+  "Render a detail row for TITLE, ID and DATA in the current buffer.
+TITLE names the resource type, and FIELDS and FORMATTERS go into
+the row."
+  (openstack--render-detail
+   (openstack-detail-row-create
+    :key (list (downcase (replace-regexp-in-string " " "-" title)) id)
+    :type (downcase (replace-regexp-in-string " " "-" title))
+    :id id
+    :data data
+    :fields fields
+    :formatters formatters)))
+
+(defun openstack-test--section (value)
+  "Return the section of the current buffer whose value is VALUE."
+  (let (found)
+    (when (bound-and-true-p magit-root-section)
+      (magit-map-sections
+       (lambda (section)
+         (when (equal (oref section value) value)
+           (setq found section)))
+       magit-root-section))
+    found))
+
 ;;; Source tree
 
 (defconst openstack-test--source-directory

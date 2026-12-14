@@ -266,9 +266,10 @@ dependencies, so an archive install pulls them in."
   "Buffer gets the mode with a read-only, dedicated buffer."
   (openstack-test--with-resource-buffer
     (should (eq major-mode 'openstack-mode))
+    (should (derived-mode-p 'list-detail-mode))
     (should (equal mode-name "OpenStack Resource"))
     (should buffer-read-only)
-    (should (string-match-p "^OpenStack resource" (buffer-string)))))
+    (should (string-match-p "^ID: +res-123$" (buffer-string)))))
 
 (ert-deftest openstack-buffers-drop-the-project-directory ()
   "The variable `temporary-file-directory' holds the directory of every OpenStack buffer.
@@ -529,6 +530,7 @@ returned; until then the old content stays."
   (openstack-test--with-resource-buffer
     (openstack-test--with-manual-fetch
         (lambda (id data) (insert (format "%s|%s" id data)))
+      (setq-local openstack-render-manages-buffer nil)
       (openstack--refresh)
       (should success-fn)
       (should (string-match-p "ID: res-123" (buffer-string)))
@@ -543,6 +545,7 @@ returned; until then the old content stays."
     (should-not (buffer-modified-p))
     (openstack-test--with-manual-fetch
         (lambda (_id data) (insert data))
+      (setq-local openstack-render-manages-buffer nil)
       (openstack--refresh)
       (funcall success-fn "new-data")
       (should (string-match-p "new-data" (buffer-string)))
@@ -571,6 +574,7 @@ returned; until then the old content stays."
                   (lambda (_id data)
                     (setq renders (1+ renders))
                     (insert data)))
+      (setq-local openstack-render-manages-buffer nil)
       (openstack--refresh)
       (funcall success-fn "same")
       (should (= renders 1))
@@ -593,7 +597,8 @@ The record names the line by its field, so a wider field name that
 changes the value column leaves point on the same field."
   (openstack-test--with-resource-buffer
     (openstack-test--with-manual-fetch
-        (lambda (id data) (openstack-render-fields "Server" id data nil))
+        (lambda (id data)
+          (openstack-test--render-detail "Server" id data nil))
       (openstack--refresh)
       (funcall success-fn
                (openstack-test--parse
@@ -612,14 +617,15 @@ changes the value column leaves point on the same field."
         ;; The column follows the line, clipped at its end.
         (should (<= column (current-column)))
         ;; The new field sorts above the one that holds point.
-        (should (equal (nth 1 (mapcar #'car (openstack--imenu-index)))
-                       "availability_zone"))))))
+        (should (member "availability_zone"
+                        (mapcar #'car (openstack--imenu-index))))))))
 
 (ert-deftest openstack-mode-refresh-keeps-the-column-of-point ()
   "A render keeps the column of point on a line that keeps its width."
   (openstack-test--with-resource-buffer
     (openstack-test--with-manual-fetch
-        (lambda (id data) (openstack-render-fields "Server" id data nil))
+        (lambda (id data)
+          (openstack-test--render-detail "Server" id data nil))
       (openstack--refresh)
       (funcall success-fn
                (openstack-test--parse
@@ -645,7 +651,8 @@ record names the resource ID of the line."
     (unwind-protect
         (with-current-buffer buf
           (openstack-test--with-manual-fetch
-              (lambda (id data) (openstack-render-fields "Network" id data nil))
+              (lambda (id data)
+                (openstack-test--render-detail "Network" id data nil))
             (openstack--refresh)
             (funcall success-fn
                      (openstack-test--parse
@@ -674,7 +681,8 @@ points into, so the pipeline restores every other window too."
     (unwind-protect
         (with-current-buffer buf
           (openstack-test--with-manual-fetch
-              (lambda (id data) (openstack-render-fields "Server" id data nil))
+              (lambda (id data)
+                (openstack-test--render-detail "Server" id data nil))
             (openstack--refresh)
             (funcall success-fn
                      (openstack-test--parse
@@ -700,6 +708,40 @@ points into, so the pipeline restores every other window too."
                                       (openstack-test--line)))))
       (when (window-live-p other)
         (delete-window other)))
+      (kill-buffer buf))))
+
+(ert-deftest openstack-mode-refresh-keeps-window-start ()
+  "A refresh keeps the window start of a scrolled show buffer."
+  (let ((buf (openstack-test--make-resource-buffer))
+        (main (selected-window))
+        (other nil))
+    (unwind-protect
+        (with-current-buffer buf
+          (openstack-test--with-manual-fetch
+              (lambda (id data)
+                (openstack-test--render-detail "Server" id data nil))
+            (openstack--refresh)
+            (let ((old (make-hash-table :test #'equal))
+                  (new (make-hash-table :test #'equal)))
+              (dotimes (index 30)
+                (let ((field (format "field_%02d" index)))
+                  (puthash field "value" old)
+                  (puthash field "value" new)))
+              (puthash "field_00" "other" new)
+              (funcall success-fn old)
+              (setq other (split-window))
+              (set-window-buffer other buf)
+              (goto-char (point-min))
+              (forward-line 12)
+              (set-window-start other (point))
+              (let ((line (line-number-at-pos (window-start other))))
+                (openstack--refresh)
+                (funcall success-fn new)
+                (should (equal (line-number-at-pos (window-start other))
+                               line))))))
+      (when (window-live-p other)
+        (delete-window other))
+      (select-window main)
       (kill-buffer buf))))
 
 (ert-deftest openstack-mode-refresh-error-keeps-content ()
@@ -780,6 +822,7 @@ the session."
                   (lambda (_id data)
                     (setq renders (1+ renders))
                     (insert (gethash "name" data))))
+      (setq-local openstack-render-manages-buffer nil)
       (openstack--refresh)
       (funcall success-fn
                (json-parse-string
@@ -912,7 +955,7 @@ sees the old mode's fetch and can kill its process; the cached view resets, so t
     (should (equal (openstack--format-value nil "size") "-"))))
 
 (ert-deftest openstack-render-fields-orders-and-sorts ()
-  "`openstack-render-fields' lists FIELDS first, the rest sorted.
+  "The detail map lists Name and ID first, then FIELDS, then the rest.
 Missing fields are skipped and nested values render as JSON."
   (let ((data (with-temp-buffer
                 (insert "{\"name\": \"data-1\", \"status\": \"in-use\", "
@@ -925,17 +968,19 @@ Missing fields are skipped and nested values render as JSON."
                                    :false-object nil)))
         (inhibit-read-only t))
     (with-temp-buffer
-      (openstack-render-fields "Volume" "vol-1" data
-                               '("name" "size" "missing"))
+      (openstack-test--render-detail "Volume" "vol-1" data
+                                     '("name" "size" "missing"))
       (let ((text (buffer-string)))
-        (should (string-match-p "Volume: data-1\n" text))
-        (should (string-match-p "ID: vol-1\n" text))
-        (should (< (string-match "^name: +data-1$" text)
+        (should (string-match-p "^Name: +data-1$" text))
+        (should (string-match-p "^ID: +vol-1$" text))
+        (should (< (string-match "^Name: +data-1$" text)
+                   (string-match "^ID: +vol-1$" text)
                    (string-match "^size: +20$" text)
                    (string-match "^aaa: +{\"k\":1}$" text)
+                   (string-match "^status: +in-use$" text)
                    (string-match "^zzz: +late$" text)))
         (should-not (string-match-p "^missing:" text))
-        (should (string-match-p "^host: +-$" text))))))
+        (should-not (string-match-p "^host:" text))))))
 
 (ert-deftest openstack-render-fields-aligns-values ()
   "Every value starts past the longest field name, one column for all.
@@ -946,15 +991,15 @@ field names differ in length."
                        "\"size\": 1, \"container_format\": \"bare\"}")
                :object-type 'hash-table :array-type 'list)))
     (with-temp-buffer
-      (openstack-render-fields "Volume" nil data
-                               '("name" "status" "size"
-                                 "container_format"))
+      (openstack-test--render-detail "Volume" nil data
+                                     '("name" "status" "size"
+                                       "container_format"))
       (let ((columns nil)
             (longest "container_format")
             (case-fold-search nil))
         (goto-char (point-min))
         (while (not (eobp))
-          (when (looking-at "\\([a-z_]+\\): +\\(\\S-\\)")
+          (when (looking-at "\\([A-Za-z_]+\\): +\\(\\S-\\)")
             (goto-char (match-beginning 2))
             (push (current-column) columns)
             (beginning-of-line))
@@ -973,13 +1018,13 @@ the resource definition."
                         "\"status\": \"ACTIVE\"}")))
          (text (openstack-resource-render "server" data))
          (buffer-text (with-temp-buffer
-                        (openstack-render-fields
+                        (openstack-test--render-detail
                          "Server" "srv-1" data
                          (openstack-resource-fields "server"))
                         (buffer-string))))
     (should (equal text buffer-text))
-    (should (string-match-p "^Server: web-1\n" text))
-    (should (string-match-p "^ID: srv-1\n" text))
+    (should (string-match-p "^Name: +web-1\n" text))
+    (should (string-match-p "^ID: +srv-1\n" text))
     (let ((position (string-match "srv-1" text)))
       (should (equal (get-text-property position 'openstack-id text)
                      "srv-1")))))
@@ -987,17 +1032,50 @@ the resource definition."
 (ert-deftest openstack-resource-render-takes-an-id ()
   "An explicit ID wins over the fields of the data."
   (let ((data (openstack-test--parse "{\"id\": \"srv-1\"}")))
+    (let ((text (openstack-resource-render "server" data "srv-9")))
+      (should (string-match-p "^ID: +srv-9\n" text))
+      (should-not (string-match-p "srv-1" text)))
     (should (string-match-p
-             "^ID: srv-9\n"
-             (openstack-resource-render "server" data "srv-9")))
-    (should (string-match-p
-             "^Server: srv-9\n"
+             "^ID: +srv-9\n"
              (openstack-resource-render "server" nil "srv-9")))
     (should-error (openstack-resource-render "nope" data)
                   :type 'openstack-resource-error)))
 
+(ert-deftest openstack-resource-render-allows-empty-data ()
+  "Documented nil or empty DATA renders without error."
+  (should (equal (openstack-resource-render "server" nil) ""))
+  (should (equal (openstack-resource-render
+                  "server" (make-hash-table :test #'equal))
+                 "")))
+
+(ert-deftest openstack-resource-render-strips-section-properties ()
+  "The exported string has no section keymap and uses the field-name face."
+  (let* ((data (openstack-test--parse
+                "{\"name\": \"ubuntu\", \"properties\": {\"arch\": \"x86_64\"}}"))
+         (text (openstack-resource-render "image" data))
+         (heading (string-match "^properties" text))
+         (label (string-match "^Name" text)))
+    (should heading)
+    (should label)
+    (should-not (get-text-property heading 'keymap text))
+    (should-not (get-text-property heading 'magit-section text))
+    (should (eq (get-text-property label 'face text) 'openstack-field-name))
+    (should (eq (get-text-property label 'font-lock-face text)
+                'openstack-field-name))))
+
+(ert-deftest openstack-resource-render-uses-value-formatters ()
+  "The pure renderer applies the formatters of the definition."
+  (let ((data (openstack-test--parse
+               "{\"id\": \"img-1\", \"name\": \"ubuntu\", \"size\": 234881024}")))
+    (should (string-match-p "^size: +224M$"
+                            (openstack-resource-render "image" data)))
+    (should (equal (plist-get (openstack-resource-definition "image")
+                              :value-formatters)
+                   '(("size" . openstack--format-size)
+                     ("virtual_size" . openstack--format-size))))))
+
 (ert-deftest openstack-render-fields-expands-properties ()
-  "A hash-table `properties' value becomes the final, indented block.
+  "A hash-table `properties' value prints as a sorted section.
 Keys sort by name and their values line up past the longest key,
 instead of one JSON dump."
   (let ((data (json-parse-string
@@ -1008,27 +1086,26 @@ instead of one JSON dump."
                        "\"os_hash_algo\": \"sha512\"}}")
                :object-type 'hash-table :array-type 'list)))
     (with-temp-buffer
-      (openstack-render-fields "Image" nil data '("name" "status"))
+      (openstack-test--render-detail "Image" nil data '("name" "status"))
       (let ((text (buffer-string))
             (plain (buffer-substring-no-properties
                     (point-min) (point-max))))
-        (should (string-match-p "^properties:$" text))
-        (should (string-match-p "^  os_hash_algo:  sha512$" text))
-        (should (string-match-p "^  os_hash_value: 8cb9b$" text))
-        (should (string-match-p "^  os_hidden:     false$" text))
-        ;; The block closes the table, after the sorted leftovers.
-        (should (< (string-match "^zzz_last:" text)
-                   (string-match "^properties:$" text)))
+        (should (string-match-p "^properties (3)$" text))
+        (should (string-match-p "^os_hash_algo +sha512$" text))
+        (should (string-match-p "^os_hash_value +8cb9b$" text))
+        (should (string-match-p "^os_hidden +false$" text))
+        ;; The property section sorts with the remaining fields.
+        (should (< (string-match "^properties (3)$" text)
+                   (string-match "^zzz_last:" text)))
         ;; Keys keep name order, and no JSON braces survive.
-        (should (< (string-match "^  os_hash_algo:" text)
-                   (string-match "^  os_hash_value:" text)
-                   (string-match "^  os_hidden:" text)))
+        (should (< (string-match "^os_hash_algo" text)
+                   (string-match "^os_hash_value" text)
+                   (string-match "^os_hidden" text)))
         (should-not (string-match-p "\"os_hash_algo\"" plain))))))
 
 (ert-deftest openstack-render-fields-expands-locations ()
-  "A `locations' list of hash tables expands to an indented block.
-Every record marks its first line with a dash; keys sort by name
-and the values align past the longest key."
+  "A `locations' list of hash tables expands to numbered sections.
+Keys sort by name and the values align past the longest key."
   (let ((data (json-parse-string
                (concat "{\"name\": \"ubuntu-24.04\", "
                        "\"status\": \"active\", "
@@ -1038,14 +1115,14 @@ and the values align past the longest key."
                        "{\"url\": \"swift://images/ubuntu\"}]}")
                :object-type 'hash-table :array-type 'list)))
     (with-temp-buffer
-      (openstack-render-fields "Image" nil data '("name" "status"))
+      (openstack-test--render-detail "Image" nil data '("name" "status"))
       (let ((text (buffer-string))
             (plain (buffer-substring-no-properties
                     (point-min) (point-max))))
-        (should (string-match-p "^locations:$" text))
-        (should (string-match-p "^  - metadata: {\"store\":\"rbd\"}$" text))
-        (should (string-match-p "^    url:      rbd://80ec/image$" text))
-        (should (string-match-p "^  - url:      swift://images/ubuntu$" text))
+        (should (string-match-p "^locations (2)$" text))
+        (should (string-match-p "^  metadata +{\"store\":\"rbd\"}$" text))
+        (should (string-match-p "^  url +rbd://80ec/image$" text))
+        (should (string-match-p "^  url +swift://images/ubuntu$" text))
         (should-not (string-match-p "\"url\"" plain))))))
 
 (ert-deftest openstack-render-fields-expands-nested-locations ()
@@ -1059,39 +1136,38 @@ the renderer must not leave it as one JSON line."
                        "\"metadata\": {\"store\": \"rbd\"}}]}}")
                :object-type 'hash-table :array-type 'list)))
     (with-temp-buffer
-      (openstack-render-fields "Image" nil data '("name"))
+      (openstack-test--render-detail "Image" nil data '("name"))
       (let ((text (buffer-string)))
-        (should (string-match-p "^properties:$" text))
-        (should (string-match-p "^  locations:$" text))
+        (should (string-match-p "^properties (2)$" text))
+        (should (string-match-p "^ *locations (1)$" text))
         (should (string-match-p
-                 "^    - metadata: {\"store\":\"rbd\"}$" text))
+                 "^ *metadata +{\"store\":\"rbd\"}$" text))
         (should (string-match-p
-                 "^      url:      rbd://80ec/image$" text))
-        (should (string-match-p "^  os_hash_algo: sha512$" text))
+                 "^ *url +rbd://80ec/image$" text))
+        (should (string-match-p "^os_hash_algo +sha512$" text))
         (should-not (string-match-p "\\[{\"url\"" text))))))
 
 (ert-deftest openstack-render-fields-prints-references-per-line ()
-  "A field of `openstack-reference-fields' prints one ID per line.
+  "A field of `openstack-reference-fields' prints one ID per section item.
 Every ID takes the `openstack-id' face, the `openstack-id'
-property and its resource type, and the lines line up under the
-first one instead of one JSON array or comma list."
+property and its resource type, and the lines stay one per ID."
   (let ((data (json-parse-string
                (concat "{\"name\": \"provider\", "
                        "\"subnets\": [\"subnet-1\", \"subnet-2\"]}")
                :object-type 'hash-table :array-type 'list))
         (openstack-reference-fields '(("subnets" . "subnet"))))
     (with-temp-buffer
-      (openstack-render-fields "Network" "net-1" data
-                               '("name" "subnets"))
-      (let ((text (buffer-string))
-            (columns nil))
-        (should (string-match-p "^subnets: +subnet-1$" text))
-        (should (string-match-p "^ +subnet-2$" text))
+      (openstack-test--render-detail "Network" "net-1" data
+                                     '("name" "subnets"))
+      (let ((text (buffer-string)))
+        (should (string-match-p "^subnets (2)$" text))
+        (should (string-match-p "^subnet-1$" text))
+        (should (string-match-p "^subnet-2$" text))
         (should-not (string-match-p "," text))
         (dolist (id '("subnet-1" "subnet-2"))
           (goto-char (point-min))
           (search-forward id)
-          (push (current-column) columns)
+          (should (= (current-column) (length id)))
           (should (eq (get-text-property (match-beginning 0) 'face)
                       'openstack-id))
           (should (equal (get-text-property (match-beginning 0)
@@ -1101,9 +1177,7 @@ first one instead of one JSON array or comma list."
                                             'openstack-ref-type)
                          "subnet"))
           (should (eq (get-text-property (match-beginning 0) 'mouse-face)
-                      'highlight)))
-        (should (= (length columns) 2))
-        (should (= (nth 0 columns) (nth 1 columns)))))))
+                      'highlight)))))))
 
 (ert-deftest openstack-render-fields-single-reference-is-a-link ()
   "A registered field that holds one ID prints one link.
@@ -1112,7 +1186,7 @@ Every resource names its `project_id', and a project has a mode."
                "{\"name\": \"web-1\", \"project_id\": \"proj-1\"}"))
         (opened nil))
     (with-temp-buffer
-      (openstack-render-fields "Server" "srv-1" data '("name"))
+      (openstack-test--render-detail "Server" "srv-1" data '("name"))
       (should (string-match-p "^project_id: +proj-1$" (buffer-string)))
       (goto-char (point-min))
       (search-forward "proj-1")
@@ -1131,7 +1205,7 @@ Every resource names its `project_id', and a project has a mode."
   (let ((data (openstack-test--parse
                "{\"name\": \"web-1\", \"user_id\": \"user-1\"}")))
     (with-temp-buffer
-      (openstack-render-fields "Server" "srv-1" data '("name"))
+      (openstack-test--render-detail "Server" "srv-1" data '("name"))
       (should (string-match-p "^user_id: +user-1$" (buffer-string)))
       (goto-char (point-min))
       (search-forward "user-1")
@@ -1148,16 +1222,16 @@ separated by a comma."
                        "{\"addr\": \"10.0.0.5\"}], "
                        "\"public\": [{\"addr\": \"192.0.2.7\"}]}}"))))
     (with-temp-buffer
-      (openstack-render-fields "Server" "srv-1" data '("name"))
+      (openstack-test--render-detail "Server" "srv-1" data '("name"))
       (let ((text (buffer-string)))
-        (should (string-match-p "^addresses:$" text))
-        (should (string-match-p "^  private: 10\\.0\\.0\\.5, 10\\.0\\.0\\.6$"
+        (should (string-match-p "^addresses (2)$" text))
+        (should (string-match-p "^private +10\\.0\\.0\\.5, 10\\.0\\.0\\.6$"
                                 text))
-        (should (string-match-p "^  public +: 192\\.0\\.2\\.7$" text))
+        (should (string-match-p "^public +192\\.0\\.2\\.7$" text))
         (should-not (string-match-p "\\[" text)))
-      (let ((section (openstack--section-of-type 'openstack-group "addresses")))
+      (let ((section (openstack-test--section '("addresses"))))
         (should section)
-        (should (equal (oref section value) "addresses"))))))
+        (should (oref section content))))))
 
 (ert-deftest openstack-render-fields-record-list-is-a-block ()
   "A field that holds a list of records prints an indented block.
@@ -1168,11 +1242,11 @@ one JSON line."
                        "{\"server_id\": \"srv-1\", "
                        "\"device\": \"/dev/vdb\"}]}"))))
     (with-temp-buffer
-      (openstack-render-fields "Volume" "vol-1" data '("name"))
+      (openstack-test--render-detail "Volume" "vol-1" data '("name"))
       (let ((text (buffer-string)))
-        (should (string-match-p "^attachments:$" text))
-        (should (string-match-p "^  - device: +/dev/vdb$" text))
-        (should (string-match-p "^    server_id: srv-1$" text))
+        (should (string-match-p "^attachments (1)$" text))
+        (should (string-match-p "^  device +/dev/vdb$" text))
+        (should (string-match-p "^  server_id +srv-1$" text))
         (should-not (string-match-p "\\[{" text))))))
 
 (ert-deftest openstack-render-fields-references-mark-changed ()  "A reference list that differs from the last render takes the change face."
@@ -1186,7 +1260,7 @@ one JSON line."
         (inhibit-read-only t))
     (with-temp-buffer
       (let ((openstack--previous-data previous))
-        (openstack-render-fields "Network" nil data '("subnets")))
+        (openstack-test--render-detail "Network" nil data '("subnets")))
       (should (equal (openstack-test--face-at "subnet-1")
                      '(openstack-field-changed openstack-id))))))
 
@@ -1197,7 +1271,7 @@ one JSON line."
                :object-type 'hash-table :array-type 'list))
         (openstack-reference-fields nil))
     (with-temp-buffer
-      (openstack-render-fields "Network" nil data '("subnets"))
+      (openstack-test--render-detail "Network" nil data '("subnets"))
       (should (string-match-p "^subnets: +subnet-1, subnet-2$"
                               (buffer-string))))))
 
@@ -1262,7 +1336,7 @@ The fetcher receives nil as the ID; without the
       (should-not (buffer-modified-p)))))
 
 (ert-deftest openstack-render-fields-propertizes-id ()
-  "The header ID and the `id' field line carry `openstack-id'."
+  "The ID field carries `openstack-id' and other fields do not."
   (let ((data (with-temp-buffer
                 (insert "{\"id\": \"vol-1\", \"name\": \"data-1\", "
                         "\"size\": 20}")
@@ -1273,23 +1347,21 @@ The fetcher receives nil as the ID; without the
                                    :false-object nil)))
         (inhibit-read-only t))
     (with-temp-buffer
-      (openstack-render-fields "Volume" "vol-1" data '("name"))
+      (openstack-test--render-detail "Volume" "vol-1" data '("name"))
       (goto-char (point-min))
       (search-forward "vol-1")
       (should (equal (get-text-property (match-beginning 0) 'openstack-id)
                      "vol-1"))
-      ;; The `id' field line, too.
-      (re-search-forward "^id: +\\(vol-1\\)$")
-      (should (equal (get-text-property (match-beginning 1) 'openstack-id)
-                     "vol-1"))
+      (should-not (search-forward "vol-1" nil t))
       ;; Other fields do not carry it.
-      (search-backward "data-1")
-      (should (null (get-text-property (point) 'openstack-id))))))
+      (goto-char (point-min))
+      (search-forward "data-1")
+      (should (null (get-text-property (match-beginning 0) 'openstack-id))))))
 
 (ert-deftest openstack-render-fields-id-is-a-button ()
-  "The header ID and the `id' field line are text buttons.
+  "The ID field is a text button that opens the resource of its type.
 The type carries the mouse face and the tooltip, so a renderer
-names neither and `push-button' reaches the same command as RET."
+names neither and `push-button' reaches the display command."
   (let* ((data (with-temp-buffer
                 (insert "{\"id\": \"vol-1\", \"name\": \"data-1\", "
                         "\"size\": 20}")
@@ -1298,10 +1370,9 @@ names neither and `push-button' reaches the same command as RET."
                                    :array-type 'list
                                    :null-object nil
                                    :false-object nil)))
-         (opened nil)
-         (openstack-show-command (lambda (id) (setq opened id))))
+         (opened nil))
     (with-temp-buffer
-      (openstack-render-fields "Volume" "vol-1" data '("name"))
+      (openstack-test--render-detail "Volume" "vol-1" data '("name"))
       (goto-char (point-min))
       (search-forward "vol-1")
       (let ((start (match-beginning 0)))
@@ -1311,7 +1382,9 @@ names neither and `push-button' reaches the same command as RET."
         (should (eq (get-text-property start 'mouse-face) 'highlight))
         (should (equal (get-text-property start 'help-echo)
                        "Open vol-1"))
-        (push-button start))
+        (cl-letf (((symbol-function 'openstack-volume-display)
+                   (lambda (id) (setq opened id))))
+          (push-button start)))
       (should (equal opened "vol-1")))))
 
 (ert-deftest openstack-render-fields-reference-is-a-button ()
@@ -1328,7 +1401,8 @@ opens the resource of that type."
                                    :false-object nil)))
         (openstack-reference-fields '(("subnets" . "subnet"))))
     (with-temp-buffer
-      (openstack-render-fields "Network" "net-1" data '("name" "subnets"))
+      (openstack-test--render-detail "Network" "net-1" data
+                                     '("name" "subnets"))
       (goto-char (point-min))
       (search-forward "subnet-1")
       (let ((start (match-beginning 0)))
@@ -1453,6 +1527,8 @@ once a subnet mode exists."
   "RET and `mouse-2' open the resource at point."
   (should (eq (lookup-key openstack-mode-map (kbd "RET"))
               #'openstack-display-at-point))
+  (should (eq (lookup-key openstack-mode-map [mouse-1])
+              #'openstack--mouse-visit))
   (should (eq (lookup-key openstack-mode-map [mouse-2])
               #'openstack-mouse-display-at-point))
   (should (eq (lookup-key openstack-mode-map (kbd "o"))
@@ -1535,7 +1611,8 @@ both buffers afterwards."
       (setq-local openstack--fetch-marker (list nil))
       (setq-local openstack-render-function
                   (lambda (id data)
-                    (openstack-render-fields "Server" id data '("status"))))
+                    (openstack-test--render-detail "Server" id data
+                                                   '("status"))))
       (let ((inhibit-read-only t))
         (openstack--refresh-done
          source openstack--fetch-marker "srv-1"
@@ -1656,29 +1733,24 @@ the full ID from the property."
 ;;; Imenu
 
 (ert-deftest openstack-imenu-index-lists-fields ()
-  "Field lines become imenu entries at their own positions.
-The title line is the heading of the first section, so it names
-the block instead of repeating a field."
+  "Field and section lines become imenu entries at their positions."
   (with-temp-buffer
     (openstack-mode)
     (let ((inhibit-read-only t)
           (data (json-parse-string
                  "{\"id\": \"srv-1\", \"name\": \"web-1\", \"status\": \"ACTIVE\"}"
                  :object-type 'hash-table :array-type 'list)))
-      (openstack-render-fields "Server" "srv-1" data '("name"))
+      (openstack-test--render-detail "Server" "srv-1" data '("name"))
       (let ((index (openstack--imenu-index)))
         (should (equal (mapcar #'car index)
-                       '("Server: web-1" "name" "id" "status")))
-        ;; The entries come from the section tree, so the title line
-        ;; names its block and every field line has a section of its own.
-        (should (eq (oref (magit-section-at (cdr (car index))) type)
-                    'openstack-title))
-        (dolist (entry (cdr index))
-          (should (eq (oref (magit-section-at (cdr entry)) type)
-                      'openstack-field))
-          (should (string-prefix-p (concat (car entry) ": ")
+                       '("Name" "ID" "status")))
+        (dolist (entry index)
+          (goto-char (cdr entry))
+          (should (equal (oref (magit-section-at (point)) value)
+                         (list (car entry))))
+          (should (string-prefix-p (concat (car entry) ":")
                                    (buffer-substring-no-properties
-                                    (cdr entry) (line-end-position)))))))))
+                                    (point) (line-end-position)))))))))
 
 (ert-deftest openstack-list-imenu-index-lists-rows ()
   "Rows become imenu entries, named by name and ID."
@@ -1709,9 +1781,9 @@ the block instead of repeating a field."
 (defun openstack-test--render-properties ()
   "Render the properties fixture into the current show buffer."
   (let ((inhibit-read-only t))
-    (openstack-render-fields "Image" "img-1"
-                             (openstack-test--properties-data)
-                             '("name"))))
+    (openstack-test--render-detail "Image" "img-1"
+                                   (openstack-test--properties-data)
+                                   '("name"))))
 
 (defun openstack-test--section-values (section)
   "Return the value of every child of SECTION, in order."
@@ -1719,34 +1791,29 @@ the block instead of repeating a field."
           (oref section children)))
 
 (ert-deftest openstack-mode-sections ()
-  "A show buffer is a tree of `magit-section' objects.
-The root names the buffer kind, the title holds the field table,
-every field line is a section of its own and a block such as
-`properties' is a group."
+  "A show buffer is a detail map rendered as `magit-section' entries.
+Every field is a leaf entry and a container value such as
+`properties' is a foldable section with counted children."
   (with-temp-buffer
     (openstack-mode)
     (openstack-test--render-properties)
+    (should (derived-mode-p 'list-detail-mode))
     (should (derived-mode-p 'magit-section-mode))
-    (should (eq (oref magit-root-section type) 'openstack-detail))
-    (should (eq (oref magit-root-section value) 'openstack-show))
     (should (equal (openstack-test--section-values magit-root-section)
-                   '("Image: ubuntu")))
-    (should (equal (openstack-test--section-values
-                    (openstack--section-of-type 'openstack-title))
-                   '("name" "status" "properties")))
+                   '(("Name") ("ID") ("properties") ("status"))))
+    (let ((properties (openstack-test--section '("properties"))))
+      (should properties)
+      (should (equal (mapcar (lambda (child)
+                               (car (last (oref child value))))
+                             (oref properties children))
+                     '("architecture" "os_hash_algo"))))
     (should (equal (mapcar #'car (openstack--imenu-index))
-                   '("Image: ubuntu" "name" "status" "properties"
-                     "architecture" "os_hash_algo")))
-    ;; A render inserts once, so the positions need no marker and the
-    ;; heading never carries a rewritten child count.
-    (should magit-section-inhibit-markers)
-    (should-not magit-section-show-child-count)
-    (should-not truncate-lines)))
+                   '("Name" "ID" "properties" "status")))
+    (should-not truncate-lines)
+    (should (assq 'list-detail-label face-remapping-alist))))
 
 (ert-deftest openstack-mode-record-rows-are-sections ()
-  "A list of records is a group with one section per record.
-The first key line is the heading of the record, so TAB folds the
-remaining keys away."
+  "A list of records is a section with one section per record."
   (with-temp-buffer
     (openstack-mode)
     (let ((inhibit-read-only t)
@@ -1754,43 +1821,50 @@ remaining keys away."
                  (concat "{\"name\": \"vol-1\", \"attachments\": ["
                          "{\"server_id\": \"srv-1\", \"device\": \"/dev/vdb\"},"
                          "{\"server_id\": \"srv-2\", \"device\": \"/dev/vdc\"}]}"))))
-      (openstack-render-fields "Volume" "vol-1" data '("name")))
-    (should (equal (openstack-test--section-values
-                    (openstack--section-of-type 'openstack-title))
-                   '("name" "attachments")))
-    (let ((group (openstack--section-of-type 'openstack-group "attachments")))
+      (openstack-test--render-detail "Volume" "vol-1" data '("name")))
+    (let ((group (openstack-test--section '("attachments"))))
       (should group)
-      (should (equal (mapcar (lambda (section) (oref section value))
+      (should (equal (mapcar (lambda (section)
+                               (car (last (oref section value))))
                              (oref group children))
-                     '(1 2))))
-    (let ((record (openstack--section-of-type 'openstack-record 1)))
-      (goto-char (oref record content))
-      (forward-line -1)
-      (should (equal (buffer-substring-no-properties
-                      (line-beginning-position) (line-end-position))
-                     "  - device:    /dev/vdb"))
-      ;; The record covers its whole block of keys.
-      (should (magit-section-at (oref record start))))))
+                     '("1" "2")))
+      (let ((record (openstack-test--section '("attachments" "1")))
+            (device (openstack-test--section
+                     '("attachments" "1" "device"))))
+        (should record)
+        (should device)
+        (goto-char (oref device start))
+        (should (string-match-p "device +/dev/vdb" (openstack-test--line)))
+        ;; The record covers its whole block of keys.
+        (should (magit-section-at (oref record start)))))))
 
 (ert-deftest openstack-mode-section-toggle ()
-  "TAB folds the section at point and TAB folds it open again.
-Every line of a record belongs to the section of the record, so a
-reader folds the block from the middle of it."
+  "TAB folds the section at point and TAB folds it open again."
   (with-temp-buffer
     (openstack-mode)
     (openstack-test--render-properties)
-    (let ((properties (openstack--section-of-type 'openstack-group
-                                                  "properties"))
-          (title (openstack--section-of-type 'openstack-title)))
+    (let ((properties (openstack-test--section '("properties"))))
+      (should properties)
       (goto-char (oref properties start))
-      (forward-line 1)
       (call-interactively #'magit-section-toggle)
       (should (oref properties hidden))
       (should (invisible-p (1+ (oref properties content))))
-      (should-not (oref title hidden))
       (call-interactively #'magit-section-toggle)
       (should-not (oref properties hidden))
       (should-not (invisible-p (1+ (oref properties content)))))))
+
+(ert-deftest openstack-mode-empty-blocks-stay-sections ()
+  "Empty properties and addresses blocks stay foldable sections."
+  (with-temp-buffer
+    (openstack-mode)
+    (let ((inhibit-read-only t)
+          (data (openstack-test--parse
+                 "{\"name\": \"web-1\", \"addresses\": {}, \"properties\": {}}")))
+      (openstack-test--render-detail "Server" "srv-1" data '("name")))
+    (should (openstack-test--section '("addresses")))
+    (should (openstack-test--section '("properties")))
+    (should (string-match-p "^addresses$" (buffer-string)))
+    (should (string-match-p "^properties$" (buffer-string)))))
 
 (ert-deftest openstack-mode-section-without-block ()
   "The root section cannot fold, so TAB on plain text signals.
@@ -1827,11 +1901,10 @@ section, so a new tree of the same data starts in the same state."
                     (setq success-fn success)))
       (setq-local openstack-render-function
                   (lambda (id data)
-                    (openstack-render-fields "Image" id data '("name"))))
+                    (openstack-test--render-detail "Image" id data '("name"))))
       (openstack--refresh)
       (funcall success-fn (openstack-test--properties-data))
-      (setq old (openstack--section-of-type 'openstack-group
-                                            "properties"))
+      (setq old (openstack-test--section '("properties")))
       (goto-char (oref old start))
       (call-interactively #'magit-section-toggle)
       (should (oref old hidden))
@@ -1841,8 +1914,7 @@ section, so a new tree of the same data starts in the same state."
                 (concat "{\"name\": \"ubuntu\", "
                         "\"status\": \"active\", "
                         "\"properties\": {\"os_hash_algo\": \"sha512\"}}")))
-      (let ((new (openstack--section-of-type 'openstack-group
-                                             "properties")))
+      (let ((new (openstack-test--section '("properties"))))
         (should-not (eq old new))
         (should (oref new hidden))))))
 
@@ -1852,11 +1924,11 @@ A marker fallback could land outside the new text, so the record
 gives up instead."
   (openstack-test--with-resource-buffer
     (openstack-test--with-manual-fetch
-        (lambda (id data) (openstack-render-fields "Image" id data '("name")))
+        (lambda (id data)
+          (openstack-test--render-detail "Image" id data '("name")))
       (openstack--refresh)
       (funcall success-fn (openstack-test--properties-data))
-      (goto-char (oref (openstack--section-of-type 'openstack-group
-                                                   "properties")
+      (goto-char (oref (openstack-test--section '("properties"))
                        start))
       (openstack--refresh)
       (funcall success-fn
@@ -1916,8 +1988,8 @@ gives up instead."
 \"name\": \"web-1\"}"))
         (inhibit-read-only t))
     (with-temp-buffer
-      (openstack-render-fields "Server" "srv-1" data
-                               '("name" "created_at"))
+      (openstack-test--render-detail "Server" "srv-1" data
+                                     '("name" "created_at"))
       (should (eq (openstack-test--face-at "2026-01-01T10:00:00Z")
                   'openstack-date))
       (should (null (openstack-test--face-at "web-1"))))))
@@ -1944,7 +2016,7 @@ gives up instead."
          (inhibit-read-only t))
     (with-temp-buffer
       (let ((openstack--previous-data old))
-        (openstack-render-fields "Server" "srv-1" new '("updated_at")))
+        (openstack-test--render-detail "Server" "srv-1" new '("updated_at")))
       (should (equal (openstack-test--face-at "2026-01-02")
                      '(openstack-field-changed openstack-date))))))
 
@@ -1955,24 +2027,22 @@ gives up instead."
         (openstack-date-fields nil)
         (inhibit-read-only t))
     (with-temp-buffer
-      (openstack-render-fields "Server" "srv-1" data '("created_at"))
+      (openstack-test--render-detail "Server" "srv-1" data '("created_at"))
       (should (null (openstack-test--face-at "2026-01-01"))))))
 
 (ert-deftest openstack-render-fields-id-face ()
-  "The header ID and the `id' field take `openstack-id'."
+  "The ID field takes `openstack-id' and other fields do not."
   (let ((data (openstack-test--parse
                "{\"id\": \"srv-1\", \"name\": \"web-1\",
 \"image_id\": \"img-9\"}"))
         (inhibit-read-only t))
     (with-temp-buffer
-      (openstack-render-fields "Server" "srv-1" data '("name"))
-      ;; The header line above the field table.
+      (openstack-test--render-detail "Server" "srv-1" data '("name"))
+      (should (eq (openstack-test--face-at "srv-1") 'openstack-id))
       (goto-char (point-min))
       (search-forward "srv-1")
-      (should (eq (get-text-property (match-beginning 0) 'face)
-                  'openstack-id))
-      ;; The `id' field row.
-      (should (eq (openstack-test--face-at "srv-1") 'openstack-id))
+      (should (equal (get-text-property (match-beginning 0) 'openstack-id)
+                     "srv-1"))
       ;; A reference to another resource keeps the default face.
       (should (null (openstack-test--face-at "img-9"))))))
 
@@ -1985,15 +2055,80 @@ gives up instead."
          (inhibit-read-only t))
     (with-temp-buffer
       (let ((openstack--previous-data old))
-        (openstack-render-fields "Server" "srv-2" new '("name")))
-      ;; The header line carries the ID face only.
-      (should (eq (openstack-test--face-at "srv-2") 'openstack-id))
-      ;; The `id' field row differs from the previous refresh.
-      (goto-char (point-min))
-      (search-forward "srv-2")
-      (search-forward "srv-2")
-      (should (equal (get-text-property (match-beginning 0) 'face)
+        (openstack-test--render-detail "Server" "srv-2" new '("name")))
+      ;; The ID field differs from the previous refresh.
+      (should (equal (openstack-test--face-at "srv-2")
                      '(openstack-field-changed openstack-id))))))
+
+(ert-deftest openstack-render-nested-values-mark-changes ()
+  "Nested property and record values mark only real changes."
+  (let* ((old (openstack-test--parse
+               (concat "{\"id\": \"srv-1\", "
+                       "\"properties\": {\"arch\": \"x86_64\", "
+                       "\"same\": \"one\"}, "
+                       "\"attachments\": [{\"device\": \"/dev/vdb\", "
+                       "\"server_id\": \"srv-2\"}]}")))
+         (new (openstack-test--parse
+               (concat "{\"id\": \"srv-1\", "
+                       "\"properties\": {\"arch\": \"arm64\", "
+                       "\"same\": \"one\"}, "
+                       "\"attachments\": [{\"device\": \"/dev/vdc\", "
+                       "\"server_id\": \"srv-2\"}]}")))
+         (inhibit-read-only t))
+    (with-temp-buffer
+      (let ((openstack--previous-data old))
+        (openstack-test--render-detail "Server" "srv-1" new nil))
+      (should (equal (openstack-test--face-at "arm64")
+                     'openstack-field-changed))
+      (should (null (openstack-test--face-at "one")))
+      (should (equal (openstack-test--face-at "/dev/vdc")
+                     'openstack-field-changed))
+      (should (null (openstack-test--face-at "srv-2"))))))
+
+(ert-deftest openstack-mouse-visit-keeps-point-on-plain-field ()
+  "A left click on a plain field moves point without signaling."
+  (with-temp-buffer
+    (openstack-mode)
+    (let ((inhibit-read-only t)
+          (data (openstack-test--parse
+                 "{\"id\": \"srv-1\", \"name\": \"web-1\"}")))
+      (openstack-test--render-detail "Server" "srv-1" data '("name")))
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'mouse-set-point)
+               (lambda (_event) (goto-char (point-min)))))
+      (should-not (openstack--mouse-visit nil)))))
+
+(ert-deftest openstack-container-id-is-not-marked-changed ()
+  "An ID without a data ID field is not changed on every refresh."
+  (let* ((old (openstack-test--parse
+               "{\"container\": \"logs\", \"object_count\": 1}"))
+         (new (openstack-test--parse
+               "{\"container\": \"logs\", \"object_count\": 2}"))
+         (inhibit-read-only t))
+    (with-temp-buffer
+      (let ((openstack--previous-data old))
+        (openstack-test--render-detail "Container" "logs" new nil))
+      (should (eq (openstack-test--face-at "logs") 'openstack-id)))))
+
+(ert-deftest openstack-reference-link-keeps-the-current-parent ()
+  "A reference to a child resource carries the current parent."
+  (let ((data (openstack-test--parse
+               (concat "{\"id\": \"pool-1\", \"name\": \"web-pool\", "
+                       "\"members\": [\"member-1\"]}")))
+        (opened nil)
+        (inhibit-read-only t))
+    (with-temp-buffer
+      (openstack-test--render-detail "Pool" "pool-1" data nil)
+      (goto-char (point-min))
+      (search-forward "member-1")
+      (let ((start (match-beginning 0)))
+        (should (equal (get-text-property start 'openstack-ref-parent)
+                       "pool-1"))
+        (cl-letf (((symbol-function 'openstack-member-display)
+                   (lambda (id)
+                     (setq opened (list id openstack--display-parent)))))
+          (push-button start)))
+      (should (equal opened '("member-1" "pool-1"))))))
 
 (ert-deftest openstack-list-id-face ()
   "The `ID' column takes `openstack-id', other columns do not."
@@ -2010,20 +2145,24 @@ gives up instead."
                "{\"id\": \"srv-1\", \"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
         (inhibit-read-only t))
     (with-temp-buffer
-      (openstack-render-fields "Server" "srv-1" data '("name" "status"))
+      (openstack-test--render-detail "Server" "srv-1" data
+                                     '("name" "status"))
       (should (eq (openstack-test--face-at "ACTIVE")
                   'openstack-status-ok))
       (should (null (openstack-test--face-at "web-1"))))))
 
 (ert-deftest openstack-render-fields-field-name-face ()
-  "Field names take `openstack-field-name', not a font-lock face."
+  "Field labels use `list-detail-label' remapped to `openstack-field-name'."
   (let ((data (openstack-test--parse
                "{\"id\": \"srv-1\", \"status\": \"ACTIVE\"}"))
         (inhibit-read-only t))
     (with-temp-buffer
-      (openstack-render-fields "Server" "srv-1" data nil)
-      (should (eq (openstack-test--face-at "ID") 'openstack-field-name))
+      (openstack-mode)
+      (openstack-test--render-detail "Server" "srv-1" data nil)
+      (should (eq (openstack-test--face-at "ID") 'list-detail-label))
       (should (eq (openstack-test--face-at "status")
+                  'list-detail-label))
+      (should (eq (cdr (assq 'list-detail-label face-remapping-alist))
                   'openstack-field-name)))))
 
 (ert-deftest openstack-display-error-in-header-uses-error-face ()
@@ -2045,7 +2184,8 @@ gives up instead."
          (inhibit-read-only t))
     (with-temp-buffer
       (let ((openstack--previous-data old))
-        (openstack-render-fields "Server" "srv-1" new '("name" "status")))
+        (openstack-test--render-detail "Server" "srv-1" new
+                                       '("name" "status")))
       (should (equal (openstack-test--face-at "ACTIVE")
                      '(openstack-field-changed openstack-status-ok)))
       ;; The unchanged name keeps no face.
@@ -2140,8 +2280,8 @@ The renderer sees the previous data and draws the change face."
           (setq-local openstack--fetch-marker (list nil))
           (setq-local openstack-render-function
                       (lambda (id data)
-                        (openstack-render-fields "Server" id data
-                                                 '("status"))))
+                        (openstack-test--render-detail "Server" id data
+                                                       '("status"))))
           (let ((openstack-state-change-functions
                  (list (lambda (&rest plist) (push plist calls))))
                 (inhibit-read-only t))
@@ -2275,16 +2415,16 @@ so a definition missing there stays invisible to them."
                            (plist-get definition :type))))
         (kill-buffer buf)))))
 
-(ert-deftest openstack-resource-render-uses-the-title ()
-  "A definition may name the title of its show buffer."
+(ert-deftest openstack-resource-render-starts-with-name-and-id ()
+  "The pure renderer prints Name and ID instead of a title line."
   (let ((openstack-resource-definitions
          (cons '("fake" :type "fake" :noun "fakes" :title "Fake Group"
                        :fields nil :fields-variable nil)
                openstack-resource-definitions)))
-    (should (string-prefix-p
-             "Fake Group: x"
-             (openstack-resource-render
-              "fake" (openstack-test--parse "{\"name\": \"x\"}"))))))
+    (let ((text (openstack-resource-render
+                 "fake" (openstack-test--parse "{\"name\": \"x\"}"))))
+      (should (string-prefix-p "Name: x\n" text))
+      (should-not (string-match-p "^Fake Group:" text)))))
 
 (ert-deftest openstack-resource-cli-name-override ()
   "A definition may name a different client command."

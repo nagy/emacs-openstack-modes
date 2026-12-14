@@ -119,9 +119,10 @@ always asks the client."
   "Alist of resource type to the definition plist of that type.
 `openstack-define-resource' fills it when a resource file loads.
 Each plist holds :type, :cli, :noun, :title, :id-prefix,
-:url-suffix, :fields, :list-fields, :list-arguments,
-:list-arguments-variable, :list-prefix-arguments, :show-arguments,
-:parent, :mode, :display, :list-mode and :list-display.  A new
+:url-suffix, :fields, :fields-variable, :list-fields,
+:list-fields-variable, :list-arguments, :list-arguments-variable,
+:list-prefix-arguments, :show-arguments, :value-formatters, :parent,
+:mode, :display, :list-mode and :list-display.  A new
 keyword that the data layer must honor belongs in this plist too,
 or a mode and a library consumer read different facts.  The
 registry is the single source of truth for the resource names:

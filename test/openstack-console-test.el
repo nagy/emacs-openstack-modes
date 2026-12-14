@@ -35,6 +35,7 @@ record, and it turns the URLs of the log into links."
     (should (eq openstack-fetch-function #'openstack-console--fetch))
     (should (eq openstack-render-function #'openstack-console--render))
     (should (equal openstack-id-prefix "compute"))
+    (should (eq (key-binding [mouse-1]) #'mouse-set-point))
     (should (bound-and-true-p goto-address-mode))))
 
 (ert-deftest openstack-console-fetch-runs-console-log ()

@@ -358,6 +358,105 @@ The filter reads every field of a row, not just the shown columns."
     (should (equal (get-text-property (point) 'help-echo)
                    "Open web-2 (id-2)"))))
 
+(ert-deftest openstack-list-row-answers-details ()
+  "A collection row shares the detail map of its show buffer."
+  (with-temp-buffer
+    (openstack-server-list-mode)
+    (openstack-list-render
+     "(no servers)"
+     (openstack-list-test--rows
+      '(("ID" . "id-1") ("Name" . "web-1") ("Status" . "ACTIVE")))
+     '("ID" "Name" "Status"))
+    (goto-char (point-min))
+    (let* ((row (list-mode-row-at-point))
+           (map (list-row-details row)))
+      (should (openstack-list-row-p row))
+      (should (equal (list-detail-keys map) '("Name" "ID" "Status")))
+      (should (equal (substring-no-properties (map-elt map "Name"))
+                     "web-1"))
+      (should (equal (get-text-property 0 'openstack-id
+                                        (map-elt map "ID"))
+                     "id-1"))
+      (should (equal (get-text-property 0 'openstack-ref-type
+                                        (map-elt map "ID"))
+                     "server"))
+      (let ((shown nil))
+        (cl-letf (((symbol-function 'pop-to-buffer)
+                   (lambda (buffer &rest _args) (setq shown buffer))))
+          (call-interactively #'list-mode-show-detail))
+        (unwind-protect
+            (with-current-buffer shown
+              (should (derived-mode-p 'list-detail-mode))
+              (should (string-match-p "^Name: +web-1$" (buffer-string)))
+              (should (string-match-p "^ID: +id-1$" (buffer-string)))
+              (goto-char (point-min))
+              (search-forward "id-1")
+              (goto-char (match-beginning 0))
+              (let ((openstack-web-base-url "https://horizon.example.org")
+                    (kill-ring nil)
+                    (kill-ring-yank-pointer nil)
+                    (opened nil)
+                    (displayed nil))
+                (cl-letf (((symbol-function 'openstack-server-display)
+                           (lambda (id) (setq displayed id))))
+                  (list-detail-visit-value))
+                (should (equal displayed "id-1"))
+                (openstack-copy-id '(4))
+                (should (equal (car kill-ring) "openstack:server/id-1"))
+                (cl-letf (((symbol-function 'browse-url)
+                           (lambda (url) (setq opened url))))
+                  (openstack-open-web))
+                (should (equal opened
+                               "https://horizon.example.org/compute/id-1"))))
+          (when (buffer-live-p shown) (kill-buffer shown)))))))
+
+(ert-deftest openstack-list-row-details-keep-the-parent ()
+  "A child row carries its parent into the ID link action."
+  (let* ((data (make-hash-table :test #'equal))
+         (_ (puthash "ID" "member-1" data))
+         (_ (puthash "Name" "web-1" data))
+         (row (openstack-list--make-row
+               "member" data (list "pool" "pool-1") "pool-1" 1))
+         (map (list-row-details row))
+         (id (map-elt map "ID"))
+         (seen nil))
+    (should (equal (get-text-property 0 'openstack-ref-type id) "member"))
+    (should (equal (get-text-property 0 'openstack-ref-parent id) "pool-1"))
+    (with-temp-buffer
+      (insert id)
+      (goto-char (point-min))
+      (cl-letf (((symbol-function 'openstack-member-display)
+                 (lambda (id)
+                   (setq seen (list id openstack--display-parent)))))
+        (push-button (point))))
+    (should (equal seen '("member-1" "pool-1")))))
+
+(ert-deftest openstack-list-scoped-row-details-keep-parent-on-revert ()
+  "A scoped row keeps its parent when the detail map renders again."
+  (let* ((data (make-hash-table :test #'equal))
+         (_ (puthash "ID" "member-1" data))
+         (row (let ((openstack-list--scope '(:type "pool" :id "pool-1")))
+                (openstack-list--make-row "member" data nil nil 1))))
+    (should (equal (openstack-list-row-scope-parent-id row) "pool-1"))
+    (with-temp-buffer
+      (list-detail-mode)
+      (setq-local list-detail-row row)
+      (list-detail-render)
+      (let* ((map (list-row-details row))
+             (id (map-elt map "ID")))
+        (should (equal (get-text-property 0 'openstack-ref-parent id)
+                       "pool-1"))))))
+
+(ert-deftest openstack-list-row-details-apply-value-formatters ()
+  "A row detail map applies the value formatters of its definition."
+  (let* ((data (make-hash-table :test #'equal))
+         (_ (puthash "ID" "img-1" data))
+         (_ (puthash "Size" "234881024" data))
+         (row (openstack-list--make-row "image" data nil nil 1))
+         (map (list-row-details row)))
+    (should (equal (substring-no-properties (map-elt map "Size"))
+                   "224M"))))
+
 (ert-deftest openstack-list-render-keeps-point-on-id ()
   "A re-render with the rows in another order keeps point on the same ID."
   (with-temp-buffer

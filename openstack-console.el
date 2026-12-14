@@ -34,8 +34,10 @@
 ;; The mode derives from `openstack-mode', so it inherits the ID
 ;; handling, the refresh pipeline (the log refreshes like any other
 ;; display buffer), the bookmark record and the `openstack-pop' origin.
-;; `goto-address-mode' turns a URL of the log into a link; the text
-;; keeps no face, so a copy of the log stays plain.
+;; The log is raw multiline text, not a detail map, so the mode opts
+;; out of the detail renderer of its parent.  `goto-address-mode'
+;; turns a URL of the log into a link; the text keeps no face, so a
+;; copy of the log stays plain.
 
 ;;; Code:
 
@@ -74,6 +76,13 @@ section commands of `openstack-mode' work as in a show buffer."
   (openstack--insert-root
    (lambda () (insert (or data "")))))
 
+(defvar-keymap openstack-console-log-mode-map
+  :doc "Keymap for `openstack-console-log-mode'.
+The mode inherits the OpenStack keys, but a left click only sets
+point because the log has no detail row."
+  :parent openstack-mode-map
+  "<mouse-1>" #'mouse-set-point)
+
 ;;;###autoload
 (define-derived-mode openstack-console-log-mode openstack-mode
   "OpenStack Console Log"
@@ -83,10 +92,11 @@ handling, `openstack-pop' and the bookmark record work as in a show
 buffer.  The client prints the log as plain text, and
 `goto-address-mode' turns its URLs into links.
 
-\\{openstack-mode-map}"
+\\{openstack-console-log-mode-map}"
   :group 'openstack-console
   :interactive nil
   (setq-local openstack--buffer-kind 'openstack-console-log)
+  (setq-local openstack-render-manages-buffer nil)
   (setq-local openstack-fetch-function #'openstack-console--fetch)
   (setq-local openstack-render-function #'openstack-console--render)
   (setq-local openstack-id-prefix "compute")
