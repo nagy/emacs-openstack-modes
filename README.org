@@ -639,6 +639,19 @@ The type string selects the definition, so the client command, list arguments, a
 
 Both transports share the request lifecycle of =openstack-transport.el= and one cancellation contract: =openstack-transport-cancel= accepts a transport request handle or a CLI process, and =openstack-resource-cancel= delegates to it.
 
+The plain-text console log of a server goes through the same data layer:
+
+#+begin_src elisp
+;; The log text, unchanged
+(openstack-resource-console-log id)
+
+;; The same, with callbacks and a cancellable request handle
+(openstack-resource-console-log-async
+ id
+ (lambda (text) ...)
+ (lambda (err) ...))
+#+end_src
+
 The generated defcustom remains the runtime source of list arguments: set =openstack-container-list-arguments= and every caller sees the new value.
 =openstack-resource-list= takes one optional argument, the extra client arguments that follow the configured ones.
 The same rule holds for show field order through =openstack-resource-fields=.
@@ -820,12 +833,11 @@ The JSON view does the same.
 | =flake.nix=              | Nix flake on the house Emacs part: melpaBuild, ERT, lint, and treefmt            |
 | =openstack-api.el=       | REST transport adapter: asynchronous request, timeout, and JSON                   |
 | =openstack-cli.el=       | CLI transport adapter: sync/async access to =openstack-program=                    |
-| =openstack-console.el=   | Console log view of a server, over the text path                                 |
-| =openstack-data.el=      | Data layer: registry, sync and async show/list, cache, and lookups               |
+| =openstack-data.el=      | Data layer: registry, sync and async show/list, console log, cache, and lookups  |
 | =openstack-error.el=     | Package-wide parent condition =openstack-error=                                  |
 | =openstack-evil.el=      | Optional Evil bindings for show and list buffers                                 |
 | =openstack-links.el=     | Optional URL, Org, and xref adapters for resource links                          |
-| =openstack-mode.el=      | Display layer: base modes, ID prompts, renderers, and resource macro            |
+| =openstack-mode.el=      | Display layer: base modes, ID prompts, renderers, console log, and resource macro |
 | =openstack-resources.el= | Resource types, one macro call each                                              |
 | =openstack-transport.el= | Shared request lifecycle, JSON parsing, and cancellation for the transports      |
 | =openstack.el=           | Entry library: data layer, base mode, cache, console, and resource types         |

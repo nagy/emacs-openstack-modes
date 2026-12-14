@@ -34,11 +34,10 @@
 ;;   the data entry points and the cached lookups, for the modes and
 ;;   for other packages.
 ;; - `openstack-mode' (openstack-mode.el): the base show mode, the
-;;   collection base mode, the renderers and the ID prompts.
+;;   collection base mode, the renderers, the ID prompts and the
+;;   console log view of a server.
 ;; - `openstack-resources' (openstack-resources.el): the resource
 ;;   types and their generated show and list modes.
-;; - `openstack-console' (openstack-console.el): the console log view
-;;   of a server, which reads the plain text of the client.
 ;;
 ;; The optional layers keep their own libraries and stay opt-in:
 ;; `openstack-links' (the `openstack:' URL scheme, Org links and
@@ -53,7 +52,6 @@
 (require 'openstack-data)
 (require 'openstack-mode)
 (require 'openstack-resources)
-(require 'openstack-console)
 
 (provide 'openstack)
 ;;; openstack.el ends here

@@ -91,6 +91,38 @@ one of its own, and a command of two words runs as two arguments."
       (should (functionp success))
       (should (functionp failure)))))
 
+(ert-deftest openstack-data-console-log-runs-text-command ()
+  "The console log fetch runs `console log show' as plain text."
+  (let ((seen nil))
+    (cl-letf (((symbol-function 'openstack-cli-request-text)
+               (lambda (args)
+                 (setq seen args)
+                 "line one\nline two\n")))
+      (should (equal (openstack-resource-console-log "srv-1")
+                     "line one\nline two\n"))
+      (should (equal seen '("console" "log" "show" "srv-1"))))))
+
+(ert-deftest openstack-data-console-log-async-uses-the-text-path ()
+  "The async console log fetch asks the CLI for text."
+  (let ((seen nil)
+        (text-seen nil)
+        (success-seen nil))
+    (cl-letf (((symbol-function 'openstack-cli-async-request)
+               (cl-function (lambda (args &key success-fn error-fn text)
+                              (ignore error-fn)
+                              (setq seen args
+                                    text-seen text
+                                    success-seen success-fn)
+                              :handle))))
+      (should (eq (openstack-resource-console-log-async
+                   "srv-1"
+                   (lambda (_text) nil)
+                   (lambda (_err) nil))
+                  :handle))
+      (should (equal seen '("console" "log" "show" "srv-1")))
+      (should text-seen)
+      (should (functionp success-seen)))))
+
 (ert-deftest openstack-data-list-uses-definition-arguments ()
   "The list call appends the defcustom arguments and the extra ones.
 A user customization of `openstack-TYPE-list-arguments' wins, and

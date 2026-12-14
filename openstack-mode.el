@@ -84,6 +84,7 @@
 ;;
 ;;   M-x openstack-mode RET  - start the mode (interactively)
 ;;   openstack-display       - display a resource by ID
+;;   openstack-console-log  - display the console log of a server
 ;;   openstack-open-id       - display any cached resource by ID
 ;;   openstack-read-id       - prompt for the ID of one resource type
 ;;   openstack-read-refresh  - refill the cached list rows
@@ -147,6 +148,7 @@
 (require 'autorevert)
 (require 'button)
 (require 'cl-lib)
+(require 'goto-addr)
 (require 'js)
 (require 'json)
 (require 'magit-section)
@@ -3874,6 +3876,61 @@ holds the column labels."
               (append (default-value 'mode-line-format)
                       '((:eval (openstack-list--mode-line)))))
   (hl-line-mode 1))
+
+;;; Console log
+
+(defgroup openstack-console nil
+  "Console log view of an OpenStack server."
+  :prefix "openstack-console-"
+  :group 'openstack)
+
+(defcustom openstack-console-log-buffer-name "*OpenStack Console Log*"
+  "Name prefix of the console log buffer of a server.
+`openstack-console-log' appends the server ID, so each server has
+its own log buffer."
+  :type 'string
+  :group 'openstack-console)
+
+(defun openstack-console--render (_id data)
+  "Insert the console log DATA into the current buffer.
+The log is one text block: the root section holds it, so the
+section commands of `openstack-mode' work as in a show buffer."
+  (openstack--insert-root
+   (lambda () (insert (or data "")))))
+
+(defvar-keymap openstack-console-log-mode-map
+  :doc "Keymap for `openstack-console-log-mode'.
+The mode inherits the OpenStack keys, but a left click only sets
+point because the log has no detail row."
+  :parent openstack-mode-map
+  "<mouse-1>" #'mouse-set-point)
+
+;;;###autoload
+(define-derived-mode openstack-console-log-mode openstack-mode
+  "OpenStack Console Log"
+  "Display the console log of an OpenStack server.
+Derives from `openstack-mode', so the refresh pipeline, the ID
+handling, `openstack-pop' and the bookmark record work as in a show
+buffer.  The client prints the log as plain text, and
+`goto-address-mode' turns its URLs into links.
+
+\\{openstack-console-log-mode-map}"
+  :group 'openstack-console
+  :interactive nil
+  (setq-local openstack--buffer-kind 'openstack-console-log)
+  (setq-local openstack-render-manages-buffer nil)
+  (setq-local openstack-fetch-function #'openstack-resource-console-log-async)
+  (setq-local openstack-render-function #'openstack-console--render)
+  (setq-local openstack-id-prefix "compute")
+  (setq-local openstack-url-suffix "")
+  (goto-address-mode 1))
+
+;;;###autoload
+(defun openstack-console-log (id)
+  "Display the console log of the OpenStack server with ID."
+  (interactive (list (openstack-read-id "server" "Server ID: ")))
+  (let ((openstack-buffer-name openstack-console-log-buffer-name))
+    (openstack-display id #'openstack-console-log-mode)))
 
 ;;; Resource definitions
 

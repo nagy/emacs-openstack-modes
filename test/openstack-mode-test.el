@@ -106,6 +106,7 @@ loads the definitions instead."
     (dolist (entry '("openstack-buffer" "openstack-display" "openstack-copy-id"
                      "openstack-open-web" "openstack-pop"
                      "openstack-set-id" "openstack-mode"
+                     "openstack-console-log"
                      "openstack-json-view"
                      "openstack-export-json"
                      "openstack-display-at-point"
@@ -252,7 +253,7 @@ dependencies, so an archive install pulls them in."
                      "(magit-section \"3\\.0\\.0\"))$")
              source))
     (dolist (library '("openstack-data" "openstack-mode"
-                       "openstack-resources" "openstack-console"))
+                       "openstack-resources"))
       (should (string-match-p
                (format "^(require '%s)$" (regexp-quote library))
                source)))
@@ -3074,6 +3075,77 @@ lookup per candidate would scan every type."
                (lambda (id) (setq seen id))))
       (call-interactively #'openstack-open-id)
       (should (equal seen "vol-1")))))
+
+;;; Console log
+
+(ert-deftest openstack-console-log-mode-is-derived ()
+  "The console log view derives from the base mode.
+It inherits the refresh pipeline, the ID handling and the bookmark
+record, and it turns the URLs of the log into links."
+  (with-temp-buffer
+    (openstack-console-log-mode)
+    (should (derived-mode-p 'openstack-mode))
+    (should (eq openstack-fetch-function
+                #'openstack-resource-console-log-async))
+    (should (eq openstack-render-function #'openstack-console--render))
+    (should (equal openstack-id-prefix "compute"))
+    (should (eq (key-binding [mouse-1]) #'mouse-set-point))
+    (should (bound-and-true-p goto-address-mode))))
+
+(ert-deftest openstack-console-render-inserts-the-log ()
+  "The renderer inserts the log text unchanged."
+  (with-temp-buffer
+    (openstack-console-log-mode)
+    (let ((inhibit-read-only t))
+      (openstack-console--render "srv-1"
+                                 "Booting from Hard Disk...\nlogin: \n"))
+    (should (equal (buffer-string)
+                   "Booting from Hard Disk...\nlogin: \n"))))
+
+(ert-deftest openstack-console-render-keeps-its-own-section-kind ()
+  "The log buffer names its own root section.
+A fold then never mixes with the folds of a show buffer, because
+the ident of a section starts at the root value."
+  (with-temp-buffer
+    (openstack-console-log-mode)
+    (let ((inhibit-read-only t))
+      (openstack-console--render "srv-1" "line one\nline two\n"))
+    (should (eq openstack--buffer-kind 'openstack-console-log))
+    (should (eq (oref magit-root-section value) 'openstack-console-log))
+    (should-not (oref magit-root-section content))
+    (should (= (point-max) (oref magit-root-section end)))))
+
+(ert-deftest openstack-console-log-displays-its-own-buffer ()
+  "The command displays the log in a buffer named after the mode."
+  (let ((seen nil))
+    (cl-letf (((symbol-function 'openstack-display)
+               (lambda (id &optional mode)
+                 (setq seen (list id mode openstack-buffer-name))
+                 :buffer)))
+      (should (eq (openstack-console-log "srv-1") :buffer))
+      (should (equal seen
+                     '("srv-1" openstack-console-log-mode
+                       "*OpenStack Console Log*"))))))
+
+(ert-deftest openstack-console-log-refreshes ()
+  "Delivered text renders through the refresh pipeline."
+  (let ((openstack-console-log-buffer-name "*OpenStack Console Log test*"))
+    (cl-letf (((symbol-function 'openstack-resource-console-log-async)
+               (lambda (_id success-fn error-fn)
+                 (ignore error-fn)
+                 (funcall success-fn "line one\n")
+                 :handle)))
+      (unwind-protect
+          (progn
+            (openstack-console-log "srv-1")
+            (let ((buf (get-buffer "*OpenStack Console Log test* <srv-1>")))
+              (should buf)
+              (with-current-buffer buf
+                (should (equal (buffer-string) "line one\n"))
+                (should openstack--rendered)
+                (should (null openstack--last-error)))))
+        (let ((buf (get-buffer "*OpenStack Console Log test* <srv-1>")))
+          (when buf (kill-buffer buf)))))))
 
 (provide 'openstack-mode-test)
 ;;; openstack-mode-test.el ends here

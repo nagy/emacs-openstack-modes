@@ -44,6 +44,8 @@
 ;;   openstack-resource-show-async  - the same, with callbacks
 ;;   openstack-resource-list        - parsed `RESOURCE list' data
 ;;   openstack-resource-list-async  - the same, with callbacks
+;;   openstack-resource-console-log - plain-text console log of a server
+;;   openstack-resource-console-log-async - the same, with callbacks
 ;;   openstack-resource-cancel      - cancel an asynchronous call
 ;;   openstack-resource-list-cached - list data, cached with a TTL
 ;;   openstack-resource-show-cached - show data, cached with a TTL
@@ -399,6 +401,26 @@ to cancel the fetch, which then calls neither callback."
            extra)
    :success-fn success-fn
    :error-fn error-fn))
+
+(defun openstack-resource-console-log (id)
+  "Return the console log of server ID as plain text.
+Run `console log show ID' through the text path of the client and
+return its output unchanged.  Signal `openstack-cli-error' when
+the client fails."
+  (openstack-cli-request-text (list "console" "log" "show" id)))
+
+(defun openstack-resource-console-log-async (id success-fn error-fn)
+  "Fetch the console log of server ID asynchronously.
+Call SUCCESS-FN with the plain log text, or ERROR-FN with an
+`openstack-cli-error' condition.  Signal `user-error' when a
+callback is missing.  Return the transport request handle; pass it
+to `openstack-resource-cancel' to cancel the fetch, which then
+calls neither callback."
+  (openstack-cli-async-request
+   (list "console" "log" "show" id)
+   :success-fn success-fn
+   :error-fn error-fn
+   :text t))
 
 (defun openstack-resource-cancel (request)
   "Cancel REQUEST, the handle of an asynchronous call.
