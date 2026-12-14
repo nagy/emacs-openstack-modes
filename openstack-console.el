@@ -106,7 +106,7 @@ buffer.  The client prints the log as plain text, and
 ;;;###autoload
 (defun openstack-console-log (id)
   "Display the console log of the OpenStack server with ID."
-  (interactive (list (openstack--read-resource-id "server" "Server ID: ")))
+  (interactive (list (openstack-read-id "server" "Server ID: ")))
   (let ((openstack-buffer-name openstack-console-log-buffer-name))
     (openstack-display id #'openstack-console-log-mode)))
 

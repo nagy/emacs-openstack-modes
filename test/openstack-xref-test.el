@@ -48,8 +48,8 @@
                      (list (openstack-xref-test--row
                             openstack-xref-test--uuid "provider")))
                     (_ nil)))))
-       (openstack-read-rows "server")
-       (openstack-read-rows "network")
+       (openstack-resource-list-cached "server")
+       (openstack-resource-list-cached "network")
        ,@body)))
 
 ;;; Tests
@@ -187,8 +187,8 @@
                     (list (openstack-xref-test--row
                            openstack-xref-test--uuid "provider")))
                    (_ nil)))))
-      (openstack-read-rows "server")
-      (openstack-read-rows "network")
+      (openstack-resource-list-cached "server")
+      (openstack-resource-list-cached "network")
       (let* ((items (xref-backend-references 'openstack
                                              openstack-xref-test--uuid))
              (item (car items)))

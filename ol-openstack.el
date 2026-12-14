@@ -50,7 +50,6 @@
 
 (require 'ol)
 (require 'openstack-mode)
-(require 'openstack-read)
 (require 'openstack-resources)
 
 (defun openstack-org--split (path)

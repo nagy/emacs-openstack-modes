@@ -84,6 +84,9 @@
 ;;
 ;;   M-x openstack-mode RET  - start the mode (interactively)
 ;;   openstack-display       - display a resource by ID
+;;   openstack-open-id       - display any cached resource by ID
+;;   openstack-read-id       - prompt for the ID of one resource type
+;;   openstack-read-refresh  - refill the cached list rows
 ;;   openstack-copy-id       - copy the ID of the resource at point
 ;;   openstack-open-web      - open the dashboard URL of the resource
 ;;   openstack-pop           - pop back to the origin buffer
@@ -154,16 +157,6 @@
 
 ;; Forward reference: the desktop notification of a state change.
 (declare-function notifications-notify "notifications" (&rest params))
-;; Forward reference: the generated display commands complete their ID.
-(declare-function openstack-read-id "openstack-read" (type &optional prompt))
-
-(defun openstack--read-resource-id (type prompt)
-  "Read the ID of resource TYPE, prompting with PROMPT.
-Load the ID completion on demand, so the macro expansion calls one
-function that this file declares, and the base mode keeps no hard
-dependency on the prompt layer (see openstack-read.el)."
-  (require 'openstack-read)
-  (openstack-read-id type prompt))
 
 
 ;;; Customization
@@ -958,12 +951,16 @@ would act on a different resource than point names."
 (defun openstack--display-resource (type id)
   "Display the OpenStack resource of TYPE with ID.
 TYPE nil opens the resource through `openstack-show-command'.  A
-known TYPE opens through its registered display command, and an
-unknown TYPE signals a `user-error'."
+known TYPE opens through its registered display command; a missing
+or unknown command signals a `user-error'."
   (let ((entry (and type (openstack-resource-type type))))
     (cond
      ((null type) (funcall openstack-show-command id))
-     (entry (funcall (nth 2 entry) id))
+     (entry
+      (let ((display (nth 2 entry)))
+        (unless display
+          (user-error "No display command for resource type %s" type))
+        (funcall display id)))
      (t (user-error "No display command for resource type %s" type)))))
 
 (defun openstack--mouse-visit (event)
@@ -995,6 +992,222 @@ resource modes provide their own fetcher to pull resource data
 with `openstack-cli-async-request'.  SUCCESS-FN is called with
 nil; ERROR-FN is unused."
   (funcall success-fn nil))
+
+;;; Reading resources
+
+(defcustom openstack-read-annotation-fields '("Status" "Size" "Flavor")
+  "List row fields that annotate an ID in the completion prompt.
+The prompt shows the values of these fields, in this order, next
+to the candidate that names the row.  A field that the row does
+not hold stays out of the annotation."
+  :type '(repeat string)
+  :group 'openstack)
+
+(defvar openstack-read-id-history nil
+  "History of the OpenStack ID prompts.
+Every prompt of `openstack-read-id' shares it, so `M-p' recalls
+the ID that the user opened last.")
+
+(defvar openstack-read-resource-history nil
+  "History of the prompt that reads any OpenStack resource.")
+
+(defvar openstack-read-type-history nil
+  "History of the prompt that reads an OpenStack resource type.
+`openstack-links' reads a type for an `openstack:' link with it, so
+a hand-written prompt shares the answers of the link prompt.")
+
+(defun openstack-read--choices-with-rows (type)
+  "Return completion candidates of resource TYPE as (LABEL . ROW).
+The label names the row, and the value keeps the row itself, so
+an annotation reads the row that the user sees and no cache
+lookup runs per candidate."
+  (declare (side-effect-free t))
+  (cl-loop for row in (openstack-resource-list-cached type)
+           for id = (openstack-resource-row-id row)
+           when id
+           collect (let ((name (openstack-resource-name row)))
+                     (cons (if (and (stringp name)
+                                    (not (string-empty-p name))
+                                    (not (equal name id)))
+                               (format "%s (%s)" name id)
+                             id)
+                           row))))
+
+(defun openstack-read-choices (type)
+  "Return completion candidates of resource TYPE as (LABEL . ID)."
+  (declare (side-effect-free t))
+  (mapcar (lambda (choice)
+            (cons (car choice)
+                  (openstack-resource-row-id (cdr choice))))
+          (openstack-read--choices-with-rows type)))
+
+(defun openstack-read--category (type)
+  "Return the completion category symbol of resource TYPE.
+Every type gets its own category, so `completion-category-overrides'
+and a completion UI that reads categories treat the servers, the
+volumes and the images as different kinds of object."
+  (declare (pure t) (side-effect-free t))
+  (intern (format "openstack-%s" type)))
+
+(defun openstack-read--any-choices ()
+  "Return completion candidates of every cached resource type.
+Each candidate is (LABEL . PLIST), where PLIST holds :type, :id and
+:row.  The label names the type first, so a server, a volume and a
+container with the same name stay apart."
+  (declare (side-effect-free t))
+  (let (choices)
+    (dolist (type (mapcar #'car openstack-resource-types)
+                 (nreverse choices))
+      (dolist (choice (openstack-read--choices-with-rows type))
+        (let ((id (openstack-resource-row-id (cdr choice))))
+          (when id
+            (push (cons (format "%s %s" type (car choice))
+                        (list :type type :id id :row (cdr choice)))
+                  choices)))))))
+
+(defun openstack-read--any-choices-table (choices)
+  "Return a completion table over CHOICES of every resource type.
+CHOICES is a list of (LABEL . PLIST) pairs.  The table answers the
+`metadata' action with the annotation function of the row of each
+choice and with one category, because the prompt mixes the types."
+  (declare (side-effect-free t))
+  (lambda (string predicate action)
+    (if (eq action 'metadata)
+        `(metadata (category . openstack-resource)
+                   (annotation-function
+                    . ,(lambda (candidate)
+                         (let ((choice (assoc candidate choices)))
+                           (when choice
+                             (let ((row (plist-get (cdr choice) :row)))
+                               (when row
+                                 (openstack-read--annotation row))))))))
+      (complete-with-action action choices string predicate))))
+
+(defun openstack-read--annotation (row)
+  "Return the annotation string of list ROW, or nil.
+The string holds the values of `openstack-read-annotation-fields'
+that ROW provides, separated by a comma."
+  (declare (side-effect-free t))
+  (when (hash-table-p row)
+    (let (values)
+      (dolist (field openstack-read-annotation-fields)
+        (let ((value (openstack-resource-field row field)))
+          (when (and (stringp value) (not (string-empty-p value)))
+            (push value values))))
+      (when values
+        (concat "  " (mapconcat #'identity (nreverse values) ", "))))))
+
+(defun openstack-read--annotation-function (choices)
+  "Return a completion annotation function over CHOICES.
+CHOICES is a list of (LABEL . ROW) pairs, as
+`openstack-read--choices-with-rows' returns.  The function
+annotates a candidate with the fields of the row that the choice
+keeps."
+  (declare (side-effect-free t))
+  (lambda (candidate)
+    (when-let* ((row (cdr (assoc candidate choices))))
+      (openstack-read--annotation row))))
+
+(defun openstack-read--choices-table (choices type)
+  "Return a completion table over CHOICES of resource TYPE.
+CHOICES is a list of (LABEL . ROW) pairs.  The table answers the
+`metadata' action with an `annotation-function', so every
+completion UI shows the state of a resource before the user
+chooses it, and with the category of TYPE, so a UI sorts and
+annotates one kind of resource as one kind."
+  (declare (side-effect-free t))
+  (lambda (string predicate action)
+    (if (eq action 'metadata)
+        `(metadata (category . ,(openstack-read--category type))
+                   (annotation-function
+                    . ,(openstack-read--annotation-function choices)))
+      (complete-with-action action choices string predicate))))
+
+;;;###autoload
+(defun openstack-read-id (type &optional prompt)
+  "Read the ID of an OpenStack resource of TYPE.
+PROMPT defaults to a message naming TYPE.  Offer the names of the
+cached `RESOURCE list' rows, so the user picks \"web-1 (UUID)\"
+instead of a bare UUID.  Annotate each candidate with the fields
+of `openstack-read-annotation-fields', and announce the category
+`openstack-read--category' names for TYPE, so a completion UI
+sorts and annotates the candidates of one type together.  The
+prompt keeps its answers in `openstack-read-id-history'.  A raw
+ID typed at the prompt wins, and a client failure falls back to a
+plain prompt."
+  (let* ((prompt (or prompt (format "OpenStack %s ID: " type)))
+         (choices (condition-case err
+                      (openstack-read--choices-with-rows type)
+                    (error
+                     (message "%s" (error-message-string err))
+                     nil)))
+         (answer (completing-read
+                  prompt
+                  (openstack-read--choices-table choices type)
+                  nil nil nil
+                  'openstack-read-id-history)))
+    (or (when-let* ((row (cdr (assoc answer choices))))
+          (openstack-resource-row-id row))
+        (unless (string-empty-p answer) answer)
+        (user-error "No OpenStack %s ID given" type))))
+
+;;;###autoload
+(defun openstack-read-resource (&optional prompt)
+  "Read any OpenStack resource from the cached lists.
+PROMPT defaults to \"OpenStack resource: \".  Every candidate names
+its resource type, the name of the resource and its ID, so one
+prompt opens a server, a volume or a subnet without naming a type
+first.  Annotate each candidate with the fields of
+`openstack-read-annotation-fields'.  Return a plist with :type and
+:id.  A typed ID that no candidate names resolves its type through
+`openstack-resource-cached-type', which reads the cache only."
+  (let* ((choices (openstack-read--any-choices))
+         (answer (completing-read (or prompt "OpenStack resource: ")
+                                  (openstack-read--any-choices-table choices)
+                                  nil nil nil
+                                  'openstack-read-resource-history)))
+    (if-let* ((choice (cdr (assoc answer choices))))
+        (list :type (plist-get choice :type)
+              :id (plist-get choice :id))
+      (let ((type (and (not (string-empty-p answer))
+                       (openstack-resource-cached-type answer))))
+        (unless type
+          (user-error "No OpenStack resource named %s" answer))
+        (list :type type :id answer)))))
+
+;;;###autoload
+(defun openstack-read-refresh (&optional type)
+  "Refill the cache of `RESOURCE list' rows.
+With TYPE, refresh only the rows of that type; otherwise refresh
+every type in `openstack-resource-types'."
+  (interactive)
+  (let ((types (if type
+                   (list type)
+                 (mapcar #'car openstack-resource-types))))
+    (openstack-resource-invalidate type)
+    (dolist (one types)
+      (openstack-resource-list-cached one))
+    (message "Refreshed the OpenStack cache of %s"
+             (mapconcat #'identity types ", "))))
+
+;;;###autoload
+(defun openstack-open-id (id &optional type)
+  "Display the OpenStack resource with ID.
+TYPE names the resource type of ID.  Without TYPE, resolve it
+through `openstack-resource-cached-type', which reads the cache
+only.  Interactive use reads any cached resource through
+`openstack-read-resource', so one prompt opens a server, a volume
+or a subnet.  Signal `user-error' for an unknown TYPE and for an
+ID that no cached type holds.  Run `openstack-read-refresh' to
+fill the cache when the cloud holds the ID."
+  (interactive
+   (let ((resource (openstack-read-resource)))
+     (list (plist-get resource :id) (plist-get resource :type))))
+  (let ((type (or type (openstack-resource-cached-type id))))
+    (unless type
+      (user-error "Unknown OpenStack resource ID: %s; %s"
+                  id "run M-x openstack-read-refresh"))
+    (openstack--display-resource type id)))
 
 ;; The client prints field names in lower case for `RESOURCE show'
 ;; and in title case for `RESOURCE list', so the status helpers
@@ -3826,7 +4039,7 @@ The buffer is named by `%s' and put into `%s', which fetches the
 asynchronous: the buffer fills in when the client delivers data,
 and keeps itself up to date afterwards."
                   type buffer-name mode type cli)
-         (interactive (list (openstack--read-resource-id
+         (interactive (list (openstack-read-id
                              ,type
                              ,(openstack-define-resource--doc "OpenStack %s ID: "
                                                               type))))

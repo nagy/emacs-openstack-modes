@@ -30,12 +30,11 @@
 ;; Entry library of the package, so `(require 'openstack)' and
 ;; `(use-package openstack ...)' load everything the modes need:
 ;;
-;; - `openstack-data' (openstack-data.el): the resource registry and
-;;   the data entry points, for the modes and for other packages.
+;; - `openstack-data' (openstack-data.el): the resource registry,
+;;   the data entry points and the cached lookups, for the modes and
+;;   for other packages.
 ;; - `openstack-mode' (openstack-mode.el): the base show mode, the
-;;   collection base mode and the renderers.
-;; - `openstack-read' (openstack-read.el): the ID prompts and the
-;;   `RESOURCE list' cache.
+;;   collection base mode, the renderers and the ID prompts.
 ;; - `openstack-resources' (openstack-resources.el): the resource
 ;;   types and their generated show and list modes.
 ;; - `openstack-console' (openstack-console.el): the console log view
@@ -54,7 +53,6 @@
 
 (require 'openstack-data)
 (require 'openstack-mode)
-(require 'openstack-read)
 (require 'openstack-resources)
 (require 'openstack-console)
 

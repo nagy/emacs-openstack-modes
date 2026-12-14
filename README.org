@@ -68,7 +68,7 @@ nix build
 
 ** What loading loads
 
-=(require 'openstack)= loads the data layer, the base modes, the ID cache, the console view, and every resource type.
+=(require 'openstack)= loads the data layer, the base modes and their ID prompts, the console view, and every resource type.
 =openstack-mode= remains a valid feature for loading only the base mode and the data layer, without resource types.
 The optional layers keep their own libraries: =openstack-xref=, =openstack-url=, =ol-openstack=, and =openstack-evil=.
 =M-x openstack-mode= puts the current buffer into the base mode.
@@ -664,6 +664,16 @@ The cached entry points follow =openstack-resource-cache-ttl=:
 A cache change runs =openstack-resource-change-functions= with one plist containing =:type=, =:id=, =:kind=, =:event=, =:old=, and =:new=.
 An answer equal to the cached one signals nothing.
 
+The cache also answers lookups without a buffer, using no client call:
+
+#+begin_src elisp
+(openstack-resource-row-id row)          ; ID, or Name for a Swift container
+(openstack-resource-cached-ids "server") ; IDs of one type or every type
+(openstack-resource-cached-name id)
+(openstack-resource-cached-type id)
+(openstack-resource-cached-references id) ; cached rows that mention the ID
+#+end_src
+
 ** Render data
 
 The display layer turns data into text without a buffer, using the field order, value formatters, and faces of the definition:
@@ -812,11 +822,10 @@ The JSON view does the same.
 | =openstack-api.el=       | REST layer: asynchronous request, timeout, cancellation, and JSON                |
 | =openstack-cli.el=       | CLI layer: sync/async access to =openstack-program=                              |
 | =openstack-console.el=   | Console log view of a server, over the text path                                 |
-| =openstack-data.el=      | Data layer: resource registry, sync and async show/list, cache, and accessors    |
+| =openstack-data.el=      | Data layer: registry, sync and async show/list, cache, and lookups               |
 | =openstack-error.el=     | Package-wide parent condition =openstack-error=                                  |
 | =openstack-evil.el=      | Optional Evil bindings for show and list buffers                                 |
-| =openstack-mode.el=      | Display layer: detail-map base mode, collection base mode, and resource macro    |
-| =openstack-read.el=      | ID completion and type and name lookups                                          |
+| =openstack-mode.el=      | Display layer: base modes, ID prompts, renderers, and resource macro            |
 | =openstack-resources.el= | Resource types, one macro call each                                              |
 | =openstack-url.el=       | =openstack:= URL scheme for =browse-url=                                         |
 | =openstack-xref.el=      | xref backend: =M-.= on a resource ID                                             |

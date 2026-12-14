@@ -55,6 +55,11 @@
 ;;   openstack-resource-field       - one field, key case ignored
 ;;   openstack-resource-id          - the id field of a resource
 ;;   openstack-resource-name        - the name field of a resource
+;;   openstack-resource-row-id      - the identifier of a list row
+;;   openstack-resource-cached-ids  - identifiers of cached rows
+;;   openstack-resource-cached-name - cached name of an ID
+;;   openstack-resource-cached-type - cached type of an ID
+;;   openstack-resource-cached-references - cached rows mentioning an ID
 ;;   openstack-resource-definition  - the definition plist of a type
 ;;   openstack-resource-types       - type, mode and display command
 ;;
@@ -486,8 +491,8 @@ that returns content equal to OLD signals nothing."
   "Return the cached list rows of resource TYPE.
 Never run the client and never check the TTL: a stale entry comes
 back as it is, and a type without an entry returns nil.  The ID
-prompts, the xref backend and `openstack-read-name' read the cache
-this way."
+prompts, the link adapters and `openstack-resource-cached-name'
+read the cache this way."
   (declare (side-effect-free t))
   (cddr (assoc type openstack-resource--list-cache)))
 
@@ -600,6 +605,90 @@ A resource without a name field, such as a Swift container, reports
 its identifier under another key; see `openstack-resource-field'."
   (declare (side-effect-free t))
   (openstack-resource-field data "name"))
+
+(defun openstack-resource-row-id (row)
+  "Return the identifier of the list ROW, or nil.
+Read the ID field of ROW; a resource without one, such as a Swift
+container, uses its Name field."
+  (declare (side-effect-free t))
+  (when (hash-table-p row)
+    (let ((id (openstack-resource-field row "ID"))
+          (name (openstack-resource-field row "Name")))
+      (or (and (stringp id) (not (equal id "")) id)
+          (and (stringp name) (not (equal name "")) name)))))
+
+(defun openstack--row-values (row)
+  "Return the string field values of list ROW."
+  (declare (side-effect-free t))
+  (when (hash-table-p row)
+    (let (values)
+      (maphash (lambda (key value)
+                 (when (and (stringp key) (stringp value))
+                   (push value values)))
+               row)
+      values)))
+
+(defun openstack-resource-cached-ids (&optional type)
+  "Return the cached resource IDs, of TYPE or of every cached type.
+Order the result by `openstack-resource-types', so the IDs of a
+type stay together.  Read the cache only, so the call never runs
+the client."
+  (declare (side-effect-free t))
+  (let (ids)
+    (dolist (one (if type (list type) (mapcar #'car openstack-resource-types))
+                 (nreverse ids))
+      (dolist (row (openstack-resource-cached-rows one))
+        (let ((id (openstack-resource-row-id row)))
+          (when id
+            (push id ids)))))))
+
+(defun openstack-resource-cached-name (id)
+  "Return the cached name of the resource with ID, or nil.
+Read the cache only, so the call never runs the client."
+  (declare (side-effect-free t))
+  (cl-some
+   (lambda (type)
+     (cl-some
+      (lambda (row)
+        (when (equal id (openstack-resource-row-id row))
+          (let ((name (openstack-resource-name row)))
+            (and (stringp name) (not (equal name "")) name))))
+      (openstack-resource-cached-rows type)))
+   (mapcar #'car openstack-resource-types)))
+
+(defun openstack-resource-cached-type (id)
+  "Return the cached type of the resource with ID, or nil.
+Read the cache only: no client call, so a lookup from a link or
+an xref jump never blocks the editor.  Fill the cache with
+`openstack-read-refresh' when the ID is unknown."
+  (declare (side-effect-free t))
+  (cl-some
+   (lambda (type)
+     (when (cl-some (lambda (row)
+                      (equal id (openstack-resource-row-id row)))
+                    (openstack-resource-cached-rows type))
+       type))
+   (mapcar #'car openstack-resource-types)))
+
+(defun openstack-resource-cached-references (id)
+  "Return cached resources that mention ID in one of their fields.
+Return a list of plists with :type, :id and :name, one per row.
+Read the cache only, so the call never runs the client.  A
+`RESOURCE list' row holds an ID only for a related resource, such
+as the image of a server or the network of a port."
+  (declare (side-effect-free t))
+  (let (found)
+    (dolist (type (mapcar #'car openstack-resource-types) (nreverse found))
+      (dolist (row (openstack-resource-cached-rows type))
+        (let ((row-id (openstack-resource-row-id row)))
+          (when (and row-id
+                     (not (equal row-id id))
+                     (cl-some (lambda (value) (equal value id))
+                              (openstack--row-values row)))
+            (push (list :type type
+                        :id row-id
+                        :name (openstack-resource-name row))
+                  found)))))))
 
 (provide 'openstack-data)
 ;;; openstack-data.el ends here

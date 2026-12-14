@@ -54,7 +54,6 @@
 
 (require 'browse-url)
 (require 'openstack-mode)
-(require 'openstack-read)
 
 ;;;###autoload
 (defconst openstack-url-regexp "\\`openstack:"

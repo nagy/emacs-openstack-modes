@@ -29,7 +29,7 @@
 ;; An xref backend for OpenStack resource IDs.  `M-.' on an ID
 ;; opens the display buffer of that resource, from any buffer: a
 ;; log line, a mail, an Org document or a rendered field.  The
-;; resource type comes from `openstack-read-type-of-id', so the
+;; resource type comes from `openstack-resource-cached-type', so the
 ;; user never names it.
 ;;
 ;; The backend recognizes two kinds of identifier:
@@ -62,7 +62,6 @@
 (require 'xref)
 (require 'thingatpt)
 (require 'openstack-mode)
-(require 'openstack-read)
 
 ;;; Location
 
@@ -102,7 +101,7 @@ falls back to a UUID under point."
   "Return the OpenStack xref backend when point holds a resource ID.
 A collection row object or an `openstack-id' text property claims
 the identifier at once; a bare UUID claims it only when
-`openstack-read-type-of-id' finds
+`openstack-resource-cached-type' finds
 its type, so another backend still handles a foreign UUID.  When
 `xref-find-definitions' asks and the cache does not hold the ID,
 the probe says how to teach it.
@@ -115,7 +114,7 @@ buffer.  The stub loads this library on the first xref request."
   (let ((id (openstack-xref-identifier-at-point)))
     (when id
       (cond ((openstack--id-property-at-point) 'openstack)
-            ((openstack-read-type-of-id id) 'openstack)
+            ((openstack-resource-cached-type id) 'openstack)
             ;; A probe stays quiet for a foreign UUID, because every
             ;; buffer runs it.  The user who asks for a definition
             ;; over the UUID needs the hint.
@@ -134,20 +133,20 @@ buffer.  The stub loads this library on the first xref request."
 (cl-defmethod xref-backend-identifier-completion-table
     ((_backend (eql openstack)))
   "Return the cached resource IDs as completion candidates."
-  (openstack-read-ids))
+  (openstack-resource-cached-ids))
 
 (cl-defmethod xref-backend-definitions ((_backend (eql openstack)) identifier)
   "Return the definition of the resource with IDENTIFIER.
 Signal a `user-error' when the list cache holds no row of
 IDENTIFIER: the type lookup runs no client call, so a jump to a
 resource that the cache does not know cannot resolve."
-  (let ((type (openstack-read-type-of-id identifier)))
+  (let ((type (openstack-resource-cached-type identifier)))
     (unless type
       (user-error "OpenStack: %s is not in the list cache; %s"
                   identifier "run M-x openstack-read-refresh"))
     (list (xref-make
            (format "OpenStack %s %s" type
-                   (or (openstack-read-name identifier) identifier))
+                   (or (openstack-resource-cached-name identifier) identifier))
            (make-openstack-xref-location :type type :id identifier)))))
 
 (cl-defmethod xref-backend-references ((_backend (eql openstack)) identifier)
@@ -166,7 +165,7 @@ cache with `openstack-read-refresh' to widen it."
       (make-openstack-xref-location
        :type (plist-get reference :type)
        :id (plist-get reference :id))))
-   (openstack-read-references identifier)))
+   (openstack-resource-cached-references identifier)))
 
 ;; The cookie copies this form into the autoload file, so the
 ;; backend claims a buffer before this library loads.  The cookie on

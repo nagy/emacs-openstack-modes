@@ -31,7 +31,6 @@
 (require 'cl-lib)
 (require 'openstack-api)
 (require 'openstack-data)
-(require 'openstack-read)
 (require 'openstack-resources)
 
 ;;; Helpers
@@ -132,7 +131,7 @@ definition carries list arguments, keeps both."
         (seen nil))
     (cl-letf (((symbol-function 'openstack-cli-request)
                (lambda (args) (setq seen args) nil)))
-      (openstack-read-rows "fake")
+      (openstack-resource-list-cached "fake")
       (should (equal seen '("fake-client" "list" "--long"))))))
 
 ;;; Cache
@@ -330,6 +329,60 @@ The comparison walks the list with a loop; a cdr recursion exhausts
     (should (equal (openstack-resource-id row) "id-1"))
     (should (equal (openstack-resource-name row) "web-1"))))
 
+(ert-deftest openstack-data-row-id-reads-any-case ()
+  "The row identifier accepts title case and lower case keys."
+  (let ((row (openstack-data-test--row "id" "lower-1" "name" "lower-name")))
+    (should (equal (openstack-resource-row-id row) "lower-1"))
+    (should (equal (openstack-resource-name row) "lower-name")))
+  (should (null (openstack-resource-row-id "not a row"))))
+
+(ert-deftest openstack-data-row-id-falls-back-to-name ()
+  "A row without an ID field takes its name as the identifier.
+A Swift container has a name and no UUID."
+  (should (equal (openstack-resource-row-id
+                  (openstack-data-test--row "Name" "logs"))
+                 "logs"))
+  (should (null (openstack-resource-row-id
+                 (openstack-data-test--row "Name" "")))))
+
+(ert-deftest openstack-data-cached-lookups ()
+  "Cached lookups read rows and never run the client."
+  (let ((openstack-resource--list-cache
+         (list (cons "server"
+                     (cons 0 (list (openstack-data-test--row
+                                    "ID" "srv-1" "Name" "web-1")
+                                   (openstack-data-test--row
+                                    "ID" "srv-2" "Name" ""))))
+               (cons "network"
+                     (cons 0 (list (openstack-data-test--row
+                                    "ID" "net-1" "Name" "provider")))))))
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (_args) (error "The client must not run"))))
+      (should (equal (openstack-resource-cached-type "srv-1") "server"))
+      (should (equal (openstack-resource-cached-type "net-1") "network"))
+      (should (null (openstack-resource-cached-type "nope")))
+      (should (equal (openstack-resource-cached-name "srv-1") "web-1"))
+      (should (null (openstack-resource-cached-name "srv-2")))
+      (should (equal (openstack-resource-cached-ids "server")
+                     '("srv-1" "srv-2")))
+      (should (equal (openstack-resource-cached-ids)
+                     '("srv-1" "srv-2" "net-1"))))))
+
+(ert-deftest openstack-data-cached-references ()
+  "A cached row that mentions the ID in a field references it."
+  (let* ((server (openstack-data-test--row "ID" "srv-1" "Name" "web-1"
+                                           "Image ID" "img-1"))
+         (image (openstack-data-test--row "ID" "img-1" "Name" "ubuntu"))
+         (openstack-resource--list-cache
+          (list (cons "server" (cons 0 (list server)))
+                (cons "image" (cons 0 (list image))))))
+    (should (equal (openstack-resource-cached-references "img-1")
+                   (list (list :type "server"
+                               :id "srv-1"
+                               :name "web-1"))))
+    (should (null (openstack-resource-cached-references "srv-1")))
+    (should (null (openstack-resource-cached-references "nope")))))
+
 ;;; Conditions
 
 (ert-deftest openstack-data-unknown-type-signals ()
@@ -362,14 +415,14 @@ The comparison walks the list with a loop; a cdr recursion exhausts
                   :type 'openstack-error)))
 
 (ert-deftest openstack-data-loads-without-the-modes ()
-  "The data layer names no mode or prompt library.
+  "The data layer names no mode or link library.
 A consumer loads the data entry points alone and pays nothing for
 buffers, faces or keymaps."
   (let ((source (with-temp-buffer
                   (insert-file-contents
                    (openstack-test--source "openstack-data.el"))
                   (buffer-string))))
-    (dolist (library '("openstack-mode" "openstack-read"
+    (dolist (library '("openstack-mode" "openstack-links"
                        "openstack-resources"))
       (should-not (string-match-p
                    (format "^(require '%s)$" (regexp-quote library))

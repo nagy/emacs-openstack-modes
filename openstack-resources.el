@@ -34,7 +34,7 @@
 ;; xref backend.
 ;;
 ;; The order of the forms is the order of `openstack-resource-types':
-;; `openstack-read-type-of-id' and the type prompt walk it, so a
+;; `openstack-resource-cached-type' and the type prompt walk it, so a
 ;; frequently used resource belongs near the top.
 ;;
 ;; A resource form carries:
