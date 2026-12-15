@@ -1212,6 +1212,61 @@ Every resource names its `project_id', and a project has a mode."
       (should-not (get-text-property (match-beginning 0) 'button))
       (should-not (get-text-property (match-beginning 0) 'openstack-id)))))
 
+(ert-deftest openstack-project-domain-links ()
+  "Project domain_id and top-level parent_id open the domain."
+  (let ((data (openstack-test--parse
+               (concat "{\"id\": \"proj-1\", \"name\": \"demo\", "
+                       "\"domain_id\": \"default\", "
+                       "\"parent_id\": \"default\"}"))))
+    (with-temp-buffer
+      (openstack-test--render-detail "Project" "proj-1" data '("name"))
+      (dolist (field '("domain_id" "parent_id"))
+        (goto-char (point-min))
+        (should (re-search-forward
+                 (concat "^" (regexp-quote field) ": +\\(default\\)$")
+                 nil t))
+        (goto-char (match-beginning 1))
+        (should (eq (get-text-property (point) 'face) 'openstack-id))
+        (should (equal (get-text-property (point) 'openstack-ref-type)
+                       "domain"))
+        (should (get-text-property (point) 'button))
+        (should (equal (get-text-property (point) 'openstack-id)
+                       "default"))))))
+
+(ert-deftest openstack-project-list-detail-domain-id-links-domain ()
+  "A project list row detail links its Domain ID column to the domain."
+  (let ((data (openstack-test--parse
+               (concat "{\"ID\": \"proj-1\", \"Name\": \"demo\", "
+                       "\"Domain ID\": \"default\"}"))))
+    (with-temp-buffer
+      (openstack-test--render-detail "Project" "proj-1" data nil)
+      (goto-char (point-min))
+      (should (re-search-forward "^Domain ID: +\\(default\\)$" nil t))
+      (goto-char (match-beginning 1))
+      (should (equal (get-text-property (point) 'openstack-ref-type)
+                     "domain"))
+      (should (eq (get-text-property (point) 'face) 'openstack-id)))))
+
+(ert-deftest openstack-project-nested-parent-links-project ()
+  "Project parent_id different from domain_id opens the parent project."
+  (let ((data (openstack-test--parse
+               (concat "{\"id\": \"proj-1\", \"name\": \"demo\", "
+                       "\"domain_id\": \"default\", "
+                       "\"parent_id\": \"proj-parent\"}")))
+        (opened nil))
+    (with-temp-buffer
+      (openstack-test--render-detail "Project" "proj-1" data '("name"))
+      (goto-char (point-min))
+      (should (re-search-forward "^parent_id: +\\(proj-parent\\)$" nil t))
+      (let ((start (match-beginning 1)))
+        (goto-char start)
+        (should (eq (get-text-property start 'face) 'openstack-id))
+        (should (equal (get-text-property start 'openstack-ref-type) "project"))
+        (cl-letf (((symbol-function 'openstack-project-display)
+                   (lambda (id) (setq opened id))))
+          (push-button start)))
+      (should (equal opened "proj-parent")))))
+
 (ert-deftest openstack-render-fields-addresses-block ()
   "A server addresses hash prints one network per line.
 Every network names itself, and its addresses follow, sorted and
@@ -2448,6 +2503,9 @@ so a definition missing there stays invisible to them."
   (should (equal (plist-get (openstack-resource-definition "image")
                             :list-prefix-arguments)
                  '("--all")))
+  (should (eq (plist-get (openstack-resource-definition "project")
+                         :reference-resolver)
+              'openstack--project-parent-reference-type))
   (should (null (openstack-resource-definition "unknown"))))
 
 ;;; Parent relations

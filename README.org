@@ -328,6 +328,7 @@ The modes are not commands: each display command enters its mode in the buffer i
 | Networking     | Port           | =openstack-port-display=           | =openstack-port-list-display=           | Network       |
 | Networking     | Router         | =openstack-router-display=         | =openstack-router-list-display=         | Project       |
 | Networking     | Security group | =openstack-security-group-display= | =openstack-security-group-list-display= | Project       |
+| Identity       | Domain         | =openstack-domain-display=         | =openstack-domain-list-display=         | None          |
 | Identity       | Project        | =openstack-project-display=        | =openstack-project-list-display=        | None          |
 | Object Storage | Container      | =openstack-container-display=      | =openstack-container-list-display=      | None          |
 | Load Balancer  | Load balancer  | =openstack-load-balancer-display=  | =openstack-load-balancer-list-display=  | Project       |
@@ -414,10 +415,16 @@ Override =openstack-id-prefix= and =openstack-url-suffix= in a mode hook for ano
 ** Projects
 
 The Horizon path is =identity/projects/ID/detail=.
-=parent_id= stays plain text because a top-level project holds a domain ID there and a domain is not a resource type of this package.
+=domain_id= opens the domain, and =parent_id= opens the domain when it equals =domain_id= or the parent project otherwise.
 =options= keeps its JSON text.
 The renderer skips false boolean values, so a disabled project shows no =enabled= line.
 =openstack-project-list-arguments= adds =--long= to the project list to show the domain, description, and enabled flag.
+
+** Domains
+
+A domain is the top-level Identity resource.
+The Horizon path is =identity/domains/ID/detail=.
+A project references its domain through =domain_id=, and a top-level project repeats the same ID in =parent_id=.
 
 ** Object storage
 
@@ -577,6 +584,7 @@ A list of records prints as numbered foldable sections, as for volume =attachmen
 Server =addresses= print as a foldable section with one network per item and sorted, comma-separated addresses.
 A list of plain values prints as comma-separated text, so image =tags= read =subnet-1, subnet-2= instead of a JSON array.
 A field named by =openstack-reference-fields= prints a single ID as a link and a list of IDs as a foldable section whose items are links.
+A resource definition's =:reference-resolver= can override the target type per value, as project =parent_id= does for a domain ID.
 
 A field whose value differs from the previous refresh shows =openstack-field-changed=.
 Unchanged refreshes are skipped, so the mark appears only on a real change.
@@ -784,10 +792,12 @@ The optional keys are:
 | =:list-prefix-arguments= | Extra list arguments when the display command gets a prefix       |
 | =:show-arguments=        | Argument template after =show=, using =:id= and =:parent=         |
 | =:parent=                | Parent type, ID field or fields, and list-filter arguments        |
+| =:reference-resolver=    | Function of field, value and data overriding a reference type     |
 
 A multiword =:cli= such as =security group= runs as separate arguments.
 =:show-arguments= preserves the order of commands such as =loadbalancer member show POOL MEMBER=.
 A =:parent= spec has the form =(:type TYPE :field FIELD :arguments ARGUMENTS)=, with =:id= standing for the parent ID.
+A =:reference-resolver= is a function of =FIELD=, =VALUE=, and =DATA= that returns a target resource type, or =nil= to use =openstack-reference-fields=.
 
 The macro records the definition in =openstack-resource-definitions= and adds the type to =openstack-resource-types=.
 The order of the forms is the order of that table.

@@ -71,10 +71,12 @@
                 "\"attachments\": [{\"server_id\": \"srv-1\", "
                 "\"device\": \"/dev/vdb\"}], "
                 "\"availability_zone\": \"nova\", "
+                "\"os-vol-tenant-attr:tenant_id\": \"proj-1\", "
                 "\"zzz_extra\": \"late\", "
                 "\"created_at\": \"2026-01-01T00:00:00Z\"}")
        :show-missing ("updated_at")
        :show-blocks (("attachments" . "^  server_id +srv-1$"))
+       :show-references (("os-vol-tenant-attr:tenant_id" . ("proj-1")))
        :show-unlisted ("zzz_extra")
        :list-json
        ,(concat "[{\"ID\": \"vol-1\", \"Name\": \"data-1\", "
@@ -102,6 +104,7 @@
                 "\"created_at\": \"2026-01-01T00:00:00Z\"}")
        :show-missing ("updated_at")
        :show-nested (("tags" . "latest"))
+       :show-references (("owner" . ("a1b2c3d4e5f60718293a4b5c6d7e8f90")))
        :show-unlisted ("zzz_extra")
        :show-values (("size" . "224M") ("virtual_size" . "230M"))
        :list-json
@@ -148,6 +151,31 @@
                    "^net-2 +- +DOWN +- +- +early +late")
        :list-first-id "net-1")
 
+      ("domain"
+       :show-id "domain-1"
+       :show-json
+       ,(concat "{\"id\": \"domain-1\", \"name\": \"Default\", "
+                "\"enabled\": true, "
+                "\"description\": \"Default domain\", "
+                "\"options\": {}, "
+                "\"zzz_extra\": \"late\"}")
+       :show-missing ("created_at")
+       :show-nested (("options" . "{}"))
+       :show-unlisted ("zzz_extra")
+       :list-json
+       ,(concat "[{\"ID\": \"domain-1\", \"Name\": \"Default\", "
+                "\"Enabled\": true, "
+                "\"Description\": \"Default domain\", "
+                "\"Zebra\": \"late\", \"Alpha\": \"early\"}, "
+                "{\"ID\": \"domain-2\", \"Name\": \"\", "
+                "\"Enabled\": false, \"Description\": \"\", "
+                "\"Zebra\": \"late\", \"Alpha\": \"early\"}]")
+       :list-columns ("ID" "Name" "Enabled" "Description"
+                      "Alpha" "Zebra")
+       :list-rows ("^domain-1 +Default +true +Default domain +early +late"
+                   "^domain-2 +- +- +- +early +late")
+       :list-first-id "domain-1")
+
       ("project"
        :show-id "proj-1"
        :show-json
@@ -162,6 +190,8 @@
        :show-missing ("is_domain")
        :show-nested (("tags" . "team-a, team-b")
                      ("options" . "{}"))
+       :show-references (("domain_id" . ("default"))
+                         ("parent_id" . ("default")))
        :show-unlisted ("zzz_extra")
        :list-json
        ,(concat "[{\"ID\": \"proj-1\", \"Name\": \"demo\", "
@@ -533,7 +563,8 @@
                 "\"zzz_extra\": \"late\", "
                 "\"created_at\": \"2026-01-01T00:00:00Z\"}")
        :show-missing ("updated_at")
-       :show-references (("pools" . ("pool-1")))
+       :show-references (("pools" . ("pool-1"))
+                         ("subnet_id" . ("subnet-1")))
        :show-unlisted ("zzz_extra")
        :list-json
        ,(concat "[{\"id\": \"member-1\", \"name\": \"web-1\", "

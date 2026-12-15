@@ -304,6 +304,11 @@ Set this to nil to render dates with the default face."
     ("security_group_ids" . "security-group")
     ("project_id" . "project")
     ("tenant_id" . "project")
+    ("domain_id" . "domain")
+    ("parent_id" . "project")
+    ("owner" . "project")
+    ("os-vol-tenant-attr:tenant_id" . "project")
+    ("subnet_id" . "subnet")
     ;; Octavia names the resources around a load balancer.
     ("vip_network_id" . "network")
     ("vip_subnet_id" . "subnet")
@@ -324,9 +329,10 @@ link per item, each with the `openstack-id' face and the
 `openstack-id' text property, so RET, a click or `push-button'
 opens the referenced resource through the display command that
 `openstack-resource-types' holds for its type.  A type without a
-display command there signals a `user-error'.  The field name
-comparison ignores case.  A list column still shows the IDs on
-one line of text."
+display command there signals a `user-error'.  A definition may
+override the target type through its `:reference-resolver'
+function; the field name comparison ignores case.  A list column
+still shows the IDs on one line of text."
   :type '(alist :key-type (string :tag "Field")
                 :value-type (string :tag "Type"))
   :group 'openstack)
@@ -1253,12 +1259,20 @@ the column `ID', so the comparison ignores case."
   (declare (pure t) (side-effect-free t))
   (string-equal-ignore-case field "id"))
 
-(defun openstack--reference-type (field)
+(defun openstack--reference-type (field &optional type value data)
   "Return the resource type that the values of FIELD name, or nil.
-Read `openstack-reference-fields'; the field name comparison
-ignores case."
-  (declare (side-effect-free t))
-  (cdr (assoc-string field openstack-reference-fields t)))
+TYPE, VALUE and DATA describe the current resource.  A
+`:reference-resolver' of TYPE may override the mapped type of
+`openstack-reference-fields', which stays the fallback.  The field
+name comparison ignores case and treats spaces as underscores."
+  (let ((mapped (cdr (assoc-string (string-replace " " "_" field)
+                                   openstack-reference-fields t))))
+    (or (and mapped type
+             (when-let* ((resolver
+                          (plist-get (openstack-resource-definition type)
+                                     :reference-resolver)))
+               (funcall resolver field value data)))
+        mapped)))
 
 (defun openstack--cell-face (field value changed)
   "Return the face list for FIELD with VALUE.
@@ -2153,26 +2167,27 @@ CHANGED marks a value that differs from the last refresh."
          (face (openstack--cell-face field value changed)))
     (openstack--detail-text text face)))
 
-(defun openstack--detail-reference (field value changed parent-id)
+(defun openstack--detail-reference (field value changed parent-id
+                                      target-type)
   "Return reference FIELD with VALUE as a typed link value.
 CHANGED marks a value that differs from the last refresh.
-PARENT-ID is the parent ID of the referenced resource, if any."
-  (let* ((type (openstack--reference-type field))
-         (id (if (stringp value) value (format "%s" value)))
+PARENT-ID is the parent ID of the referenced resource, if any.
+TARGET-TYPE is the resource type of the reference."
+  (let* ((id (if (stringp value) value (format "%s" value)))
          (face (if changed
                    '(openstack-field-changed openstack-id)
                  'openstack-id))
-         (help (if type
-                   (format "Open %s %s" type id)
+         (help (if target-type
+                   (format "Open %s %s" target-type id)
                  (format "Open %s" id)))
          (button (openstack--button-string
-                  (propertize (openstack--format-value value)
+                  (propertize (openstack--format-value value field)
                               'face face
                               'openstack-id id
-                              'openstack-ref-type type
+                              'openstack-ref-type target-type
                               'openstack-ref-parent parent-id)
                   help)))
-    (openstack--detail-link button type id parent-id)))
+    (openstack--detail-link button target-type id parent-id)))
 
 (defun openstack-list--scope-parent-id (type)
   "Return the parent ID that the current table scope gives TYPE.
@@ -2183,35 +2198,37 @@ Return nil when the scope names no parent of TYPE."
                 (openstack-resource-parent-type type))
          (plist-get scope :id))))
 
-(defun openstack--reference-parent-id (field type id)
-  "Return the parent resource identity of reference FIELD.
-TYPE owns the target resource and ID is the current resource ID.
-Return nil when TYPE is nil or owns no such parent."
-  (let* ((target (openstack--reference-type field))
-         (parent (and target
+(defun openstack--reference-parent-id (target type id)
+  "Return the parent resource identity of reference TARGET.
+TARGET names the referenced resource type; TYPE names the current
+resource type and ID is its ID.  Return ID when TYPE owns TARGET
+as a child of the current resource."
+  (let* ((parent (and target
                       (plist-get (openstack-resource-definition target)
                                  :parent))))
     (and type id parent
          (equal (plist-get parent :type) type)
          id)))
 
-(defun openstack--detail-references (field value type id)
+(defun openstack--detail-references (field value type id data)
   "Return the detail value of reference FIELD with VALUE.
-TYPE and ID describe the current resource, so a child reference
-carries it as its parent.  A single ID becomes one link.  A list
-of IDs becomes a section map whose keys are the links, so every
-ID keeps its own line."
+TYPE, ID and DATA describe the current resource, so a child
+reference carries it as its parent.  A single ID becomes one link.
+A list of IDs becomes a section map whose keys are the links, so
+every ID keeps its own line."
   (let* ((changed (openstack--field-changed-p field value))
-         (parent-id (openstack--reference-parent-id field type id))
+         (target (openstack--reference-type field type value data))
+         (parent-id (openstack--reference-parent-id target type id))
          (values (if (stringp value) (list value) value)))
     (cond
      ((null values) "")
      ((= (length values) 1)
-      (openstack--detail-reference field (car values) changed parent-id))
+      (openstack--detail-reference field (car values) changed parent-id
+                                   target))
      (t
       (mapcar (lambda (item)
                 (cons (openstack--detail-reference field item changed
-                                                  parent-id)
+                                                  parent-id target)
                       nil))
               values)))))
 
@@ -2324,13 +2341,14 @@ section."
         (sort pairs (lambda (a b) (string< (car a) (car b))))
       (make-hash-table :test #'equal))))
 
-(defun openstack--row-kind (field value)
+(defun openstack--row-kind (field value &optional type data)
   "Return the kind of the detail value of FIELD with VALUE.
-`properties' marks the metadata hash table, `addresses' the hash
-of network name to address records of a server, `records' a list
-of hash tables, `references' a resource ID or a list of them, as
-`openstack-reference-fields' names it, and nil a plain field."
-  (declare (side-effect-free t))
+TYPE and DATA describe the current resource.  `properties' marks
+the metadata hash table, `addresses' the hash of network name to
+address records of a server, `records' a list of hash tables,
+`references' a resource ID or a list of them, as
+`openstack-reference-fields' or the `:reference-resolver' of TYPE
+names it, and nil a plain field."
   (cond
    ((and (hash-table-p value)
          (string-equal-ignore-case field "properties"))
@@ -2339,22 +2357,22 @@ of hash tables, `references' a resource ID or a list of them, as
     'addresses)
    ((openstack--record-list-p value)
     'records)
-   ((and (openstack--reference-type field)
+   ((and (openstack--reference-type field type value data)
          (or (openstack--plain-list-p value)
              (and (stringp value) (not (string-empty-p value)))))
     'references)))
 
-(defun openstack--detail-value (field value type id)
+(defun openstack--detail-value (field value type id data)
   "Return FIELD with VALUE as a detail map value.
-TYPE and ID describe the current resource."
-  (pcase (openstack--row-kind field value)
+TYPE and ID describe the current resource and DATA holds its fields."
+  (pcase (openstack--row-kind field value type data)
     ('properties (openstack--detail-properties value))
     ('addresses (openstack--detail-addresses value))
     ('records (openstack--detail-records
                value
                (and (hash-table-p openstack--previous-data)
                     (openstack--hash-field openstack--previous-data field))))
-    ('references (openstack--detail-references field value type id))
+    ('references (openstack--detail-references field value type id data))
     (_ (openstack--detail-leaf field value
                                (openstack--field-changed-p field value)))))
 
@@ -2412,12 +2430,12 @@ hold them.  PARENT-ID is the parent ID of the resource, if any."
           (let ((value (and data (gethash key data))))
             (when value
               (push (cons key (openstack--detail-value key value
-                                                       type id))
+                                                       type id data))
                     entries))))))
     (dolist (key remaining)
       (let ((value (and data (gethash key data))))
         (when value
-          (push (cons key (openstack--detail-value key value type id))
+          (push (cons key (openstack--detail-value key value type id data))
                 entries))))
     (nreverse entries)))
 
@@ -3999,6 +4017,9 @@ PROPERTIES is a plist with these keys:
                  `RESOURCE list' arguments that filter the rows of
                  TYPE by the parent, with `:id' standing for the
                  parent ID
+  :reference-resolver  function of FIELD, VALUE and DATA that returns
+                 a target resource type for a reference field, or nil
+                 to use `openstack-reference-fields'
 
 The macro records the definition in `openstack-resource-definitions'
 and adds its entry to `openstack-resource-types', so the ID prompts,
@@ -4023,6 +4044,8 @@ the Org links and the xref backend learn about the new type."
                           properties :show-arguments '(:id)))
          (value-formatters (openstack-define-resource--value
                             properties :value-formatters))
+         (reference-resolver (openstack-define-resource--value
+                              properties :reference-resolver))
          (parent (openstack-define-resource--value properties :parent))
          (title (openstack-define-resource--value properties :title
                                                    (capitalize type)))
@@ -4247,6 +4270,7 @@ name, no scope and no arguments of its own."
               :list-prefix-arguments ',list-prefix-arguments
               :show-arguments ',show-arguments
               :value-formatters ',value-formatters
+              :reference-resolver ',reference-resolver
               :parent ',parent
               :mode ',mode
               :display ',display

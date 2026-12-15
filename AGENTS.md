@@ -108,7 +108,7 @@ tests do.
 - Dashboard deep links: the compute, volume and image modes still use one flat
   path segment.
 - Resource types without a mode: the git-bug tracker holds one ticket per missing
-  single-parent type (volume snapshot, volume backup, Swift object, domain). Run
+  single-parent type (volume snapshot, volume backup, Swift object). Run
   `git bug bug` to list them.
 - Keep the "Library" section of `README.org` and the public-surface tests in step
   with every new entry point.

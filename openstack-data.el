@@ -129,8 +129,9 @@ always asks the client."
 Each plist holds :type, :cli, :noun, :title, :id-prefix,
 :url-suffix, :fields, :fields-variable, :list-fields,
 :list-fields-variable, :list-arguments, :list-arguments-variable,
-:list-prefix-arguments, :show-arguments, :value-formatters, :parent,
-:mode, :display, :list-mode and :list-display.  A new
+:list-prefix-arguments, :show-arguments, :value-formatters,
+:reference-resolver, :parent, :mode, :display, :list-mode and
+:list-display.  A new
 keyword that the data layer must honor belongs in this plist too,
 or a mode and a library consumer read different facts.  The
 registry is the single source of truth for the resource names:

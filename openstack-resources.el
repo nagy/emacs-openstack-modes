@@ -120,14 +120,43 @@
   :list-fields '("ID" "Name" "Status" "Subnets" "Shared"
                  "Router External"))
 
+;;; Domains
+
+;; A domain is the top-level container of the Identity service.  Its
+;; detail view lives at `identity/domains/ID/detail/'.  A project
+;; names its domain in `domain_id' and a top-level project repeats
+;; the same ID in `parent_id'; the project reference resolver tells
+;; that parent from a nested project's parent ID.
+
+(defun openstack--project-parent-reference-type (field value data)
+  "Return the reference type override for project FIELD with VALUE.
+DATA is the project show data.  `parent_id' names the domain when it
+equals `domain_id'; any other parent is the project that
+`openstack-reference-fields' names.  Return nil for no override."
+  (when (and (string-equal-ignore-case
+              (string-replace " " "_" field) "parent_id")
+             (let ((domain (and (hash-table-p data)
+                                (openstack-resource-field data "domain_id"))))
+               (and (stringp domain)
+                    (stringp value)
+                    (equal value domain))))
+    "domain"))
+
+(openstack-define-resource "domain"
+  :noun "domains"
+  :id-prefix "identity/domains"
+  :url-suffix "/detail"
+  :fields '("name" "enabled" "description" "options")
+  :list-fields '("ID" "Name" "Enabled" "Description"))
+
 ;;; Projects
 
 ;; The Identity service serves a project under its own dashboard
 ;; panel, so the URL differs from the other resource types: the
 ;; project detail view lives at `identity/projects/ID/detail/'.  The
 ;; `parent_id' of a nested project holds a project ID, but the field
-;; of a top-level project holds the domain ID, so it stays plain text
-;; instead of an `openstack-reference-fields' entry.
+;; of a top-level project repeats its `domain_id', so the resolver
+;; above links it to the domain in that case.
 
 (openstack-define-resource "project"
   :noun "projects"
@@ -135,6 +164,7 @@
   :url-suffix "/detail"
   :fields '("name" "enabled" "description" "domain_id" "parent_id"
             "is_domain" "tags" "options")
+  :reference-resolver 'openstack--project-parent-reference-type
   :list-arguments '("--long")
   :list-fields '("ID" "Name" "Enabled" "Domain ID" "Description"))
 
