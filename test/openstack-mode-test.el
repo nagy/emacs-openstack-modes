@@ -2980,17 +2980,28 @@ duplicate."
            (mode (nth 1 entry))
            (command (nth 2 entry))
            (seen nil))
-      (cl-letf (((symbol-function 'openstack-read--choices-with-rows)
-                 (lambda (asked)
+      (cl-letf (((symbol-function 'openstack-resource-list-cached)
+                 (lambda (asked &optional _force)
                    (should (equal asked type))
-                   (list (cons "web-1 (res-1)"
-                               (openstack-read-test--row "res-1" "web-1")))))
+                   (list (openstack-read-test--row "res-1" "web-1"))))
                 ((symbol-function 'completing-read)
                  (lambda (_prompt _collection &rest _) "web-1 (res-1)"))
                 ((symbol-function 'openstack-display)
                  (lambda (id mode-arg) (setq seen (cons id mode-arg)))))
         (call-interactively command)
         (should (equal seen (cons "res-1" mode)))))))
+
+(ert-deftest openstack-display-command-accepts-raw-id ()
+  "A display command opens a typed ID that names no candidate."
+  (let ((seen nil))
+    (cl-letf (((symbol-function 'openstack-resource-list-cached)
+               (lambda (&rest _arguments) nil))
+              ((symbol-function 'completing-read)
+               (lambda (&rest _arguments) "srv-9"))
+              ((symbol-function 'openstack-display)
+               (lambda (id mode) (setq seen (cons id mode)))))
+      (call-interactively #'openstack-server-display))
+    (should (equal seen '("srv-9" . openstack-server-mode)))))
 
 (ert-deftest openstack-read-annotation-uses-fields ()
   "The annotation holds the configured row fields that the row has."
@@ -3002,19 +3013,23 @@ duplicate."
     (should (null (openstack-read--annotation
                    (openstack-read-test--row "srv-2" "web-2"))))))
 
-(ert-deftest openstack-read-choices-table-metadata ()
-  "The completion table answers the metadata action.
-It names the annotation function of the rows and the category of
-the resource type."
-  (let* ((choices (list (cons "web-1 (srv-1)"
-                               (openstack-read-test--row "srv-1" "web-1"))))
-         (table (openstack-read--choices-table choices "server")))
-    (let* ((metadata (funcall table "" nil 'metadata))
-           (entries (cdr metadata)))
-      (should (eq (car metadata) 'metadata))
-      (should (functionp (alist-get 'annotation-function entries)))
-      (should (eq (alist-get 'category entries) 'openstack-server)))
-    (should (equal (funcall table "web" nil t) '("web-1 (srv-1)")))))
+(ert-deftest openstack-read-collection-metadata ()
+  "The collection completion table names category and annotation."
+  (let* ((openstack-resource--list-cache nil)
+         (row (openstack-read-test--row "srv-1" "web-1")))
+    (cl-letf (((symbol-function 'openstack-resource-list-cached)
+               (lambda (type &optional _force)
+                 (should (equal type "server"))
+                 (list row))))
+      (let* ((table (list-collection-completion-table
+                     (openstack--collection "server")))
+             (metadata (funcall table "" nil 'metadata))
+             (entries (cdr metadata)))
+        (should (eq (car metadata) 'metadata))
+        (should (functionp (alist-get 'annotation-function entries)))
+        (should (eq (alist-get 'category entries) 'openstack-server))
+        (should (equal (funcall table "web" nil t)
+                       '("web-1 (srv-1)")))))))
 
 (ert-deftest openstack-read-category-names-the-type ()
   "Every resource type gets its own completion category."
@@ -3039,7 +3054,7 @@ fails here."
       (openstack-read-test--with-client calls
         (cl-letf (((symbol-function 'completing-read)
                    (lambda (_prompt _collection _predicate _require _initial
-                            hist)
+                            hist &rest _)
                      (setq history hist)
                      (if (eq (car case) 'openstack-read-id)
                          "web-1 (srv-1)"

@@ -50,6 +50,10 @@ tests do.
   fetcher or a field defcustom that the macro can write. When the macro lacks a
   keyword for a new resource, add the keyword and teach the data layer to honor
   it.
+- The display command and list-display command of a type share one
+  `list-collection` declaration from `list-mode-collection`; it owns the cached
+  rows, labels, annotations, raw ID resolution, row visit and table opener. Do
+  not hand-write a completion table or table opener beside it.
 - Every resource definition names its API-immutable show fields in
   `:stable-fields`. The data layer keys caches by cloud context, type, ID and
   parent. A show buffer opens through the show cache and renders once; a

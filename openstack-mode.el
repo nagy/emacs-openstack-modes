@@ -141,6 +141,13 @@
 ;;   and the xref backend read.  The resource types themselves live
 ;;   in openstack-resources.el, one macro call each, so a resource
 ;;   name appears once and the parts cannot drift.
+;;
+;; Each resource type declares one `list-collection' from
+;; `list-mode-collection'.  Its cached rows, labels, annotations,
+;; raw ID resolution, row visit and table opener live in that one
+;; declaration, so a type's display command and its list-display
+;; command reach the same rows and open the same resource through
+;; `list-collection-display' and `list-collection-display-list'.
 
 ;;; Code:
 
@@ -153,6 +160,7 @@
 (require 'json)
 (require 'magit-section)
 (require 'list-mode)
+(require 'list-mode-collection)
 (require 'list-mode-detail)
 (require 'thingatpt)
 (require 'openstack-data)
@@ -1029,6 +1037,18 @@ the ID that the user opened last.")
 `openstack-links' reads a type for an `openstack:' link with it, so
 a hand-written prompt shares the answers of the link prompt.")
 
+(defun openstack-read--row-label (row)
+  "Return the completion label of list ROW.
+A named row labels as \"name (id)\"; an unnamed row labels by ID."
+  (declare (side-effect-free t))
+  (let ((id (openstack-resource-row-id row))
+        (name (openstack-resource-name row)))
+    (if (and (stringp name)
+             (not (string-empty-p name))
+             (not (equal name id)))
+        (format "%s (%s)" name id)
+      id)))
+
 (defun openstack-read--choices-with-rows (type)
   "Return completion candidates of resource TYPE as (LABEL . ROW).
 The label names the row, and the value keeps the row itself, so
@@ -1038,13 +1058,7 @@ lookup runs per candidate."
   (cl-loop for row in (openstack-resource-list-cached type)
            for id = (openstack-resource-row-id row)
            when id
-           collect (let ((name (openstack-resource-name row)))
-                     (cons (if (and (stringp name)
-                                    (not (string-empty-p name))
-                                    (not (equal name id)))
-                               (format "%s (%s)" name id)
-                             id)
-                           row))))
+           collect (cons (openstack-read--row-label row) row)))
 
 (defun openstack-read-choices (type)
   "Return completion candidates of resource TYPE as (LABEL . ID)."
@@ -1110,31 +1124,79 @@ that ROW provides, separated by a comma."
       (when values
         (concat "  " (mapconcat #'identity (nreverse values) ", "))))))
 
-(defun openstack-read--annotation-function (choices)
-  "Return a completion annotation function over CHOICES.
-CHOICES is a list of (LABEL . ROW) pairs, as
-`openstack-read--choices-with-rows' returns.  The function
-annotates a candidate with the fields of the row that the choice
-keeps."
-  (declare (side-effect-free t))
-  (lambda (candidate)
-    (when-let* ((row (cdr (assoc candidate choices))))
-      (openstack-read--annotation row))))
+(defun openstack--collection-rows (type)
+  "Return the cached rows of resource TYPE as list-mode rows.
+Signal a client failure as a message and an empty list, so the
+prompt still accepts a raw ID."
+  (condition-case err
+      (openstack-list--raw-rows-to-list
+       type (openstack-resource-list-cached type))
+    (error
+     (message "%s" (error-message-string err))
+     nil)))
 
-(defun openstack-read--choices-table (choices type)
-  "Return a completion table over CHOICES of resource TYPE.
-CHOICES is a list of (LABEL . ROW) pairs.  The table answers the
-`metadata' action with an `annotation-function', so every
-completion UI shows the state of a resource before the user
-chooses it, and with the category of TYPE, so a UI sorts and
-annotates one kind of resource as one kind."
-  (declare (side-effect-free t))
-  (lambda (string predicate action)
-    (if (eq action 'metadata)
-        `(metadata (category . ,(openstack-read--category type))
-                   (annotation-function
-                    . ,(openstack-read--annotation-function choices)))
-      (complete-with-action action choices string predicate))))
+(defun openstack--collection-row-label (row _context)
+  "Return the completion label of the OpenStack list ROW."
+  (let* ((data (openstack-list-row-data row))
+         (id (openstack-list-row-id row)))
+    (or (and (hash-table-p data)
+             (openstack-read--row-label data))
+        id)))
+
+(defun openstack--collection-annotation (row _context)
+  "Return the completion annotation of the OpenStack list ROW."
+  (openstack-read--annotation (openstack-list-row-data row)))
+
+(defun openstack--collection-resolve (type input)
+  "Return a list row of resource TYPE for raw INPUT."
+  (openstack-list-row-create
+   :key (list type input)
+   :type type
+   :id input
+   :data nil))
+
+(defun openstack--collection-open (type context)
+  "Display the collection table of resource TYPE for CONTEXT.
+CONTEXT is a plist with :arg, the prefix argument, and :scope, the
+parent scope plist that `openstack-go-to-parent' builds."
+  (let* ((definition (openstack--definition-or-error type))
+         (list-mode (plist-get definition :list-mode))
+         (list-buffer-name (symbol-value
+                            (plist-get definition :list-buffer-name)))
+         (arg (plist-get context :arg))
+         (scope (plist-get context :scope))
+         (buffer-name (if scope
+                          (openstack-list--scope-buffer-name
+                           list-buffer-name scope)
+                        list-buffer-name))
+         (buf (get-buffer-create buffer-name))
+         (origin (current-buffer)))
+    (with-current-buffer buf
+      (funcall list-mode)
+      (setq-local openstack-list--prefix-arguments
+                  (and arg (plist-get definition :list-prefix-arguments)))
+      (setq-local openstack-list--scope scope)
+      (setq-local openstack--origin-buffer origin)
+      (openstack--refresh))
+    (pop-to-buffer buf)))
+
+(defun openstack--collection (type)
+  "Return the `list-collection' of OpenStack resource TYPE.
+The collection reads the cached `RESOURCE list' rows for
+completion, labels and annotates them as the ID prompt does,
+resolves a raw ID to a list row, visits a resource through the
+row's `list-row-visit' method and opens the type's table."
+  (list-collection-create
+   :name (intern (format "OpenStack %s" type))
+   :category (openstack-read--category type)
+   :history 'openstack-read-id-history
+   :rows (lambda (_context) (openstack--collection-rows type))
+   :label #'openstack--collection-row-label
+   :annotation #'openstack--collection-annotation
+   :resolve (lambda (input _context)
+              (openstack--collection-resolve type input))
+   :open (lambda (context)
+           (openstack--collection-open type context))))
 
 ;;;###autoload
 (defun openstack-read-id (type &optional prompt)
@@ -1148,21 +1210,10 @@ sorts and annotates the candidates of one type together.  The
 prompt keeps its answers in `openstack-read-id-history'.  A raw
 ID typed at the prompt wins, and a client failure falls back to a
 plain prompt."
-  (let* ((prompt (or prompt (format "OpenStack %s ID: " type)))
-         (choices (condition-case err
-                      (openstack-read--choices-with-rows type)
-                    (error
-                     (message "%s" (error-message-string err))
-                     nil)))
-         (answer (completing-read
-                  prompt
-                  (openstack-read--choices-table choices type)
-                  nil nil nil
-                  'openstack-read-id-history)))
-    (or (when-let* ((row (cdr (assoc answer choices))))
-          (openstack-resource-row-id row))
-        (unless (string-empty-p answer) answer)
-        (user-error "No OpenStack %s ID given" type))))
+  (openstack-list-row-id
+   (list-collection-read-row
+    (openstack--collection type)
+    (or prompt (format "OpenStack %s ID: " type)))))
 
 ;;;###autoload
 (defun openstack-read-resource (&optional prompt)
@@ -4147,20 +4198,22 @@ column.  This is the value of `openstack-render-function' in `%s'."
            :formatters ',value-formatters
            :parent-id openstack--show-parent)))
 
-       (defun ,display (id)
+       (defun ,display (&optional id)
          ,(openstack-define-resource--doc "Display the OpenStack %s with ID in a dedicated buffer.
 The buffer is named by `%s' and put into `%s', which fetches the
 %s with `openstack %s show' and renders its fields.  Opening reads
 the cache synchronously and fetches once when it is stale or
 missing; later refreshes run asynchronously and keep the buffer
-up to date."
+up to date.  Interactively, ID is read from the cached list with
+completion; a typed ID wins over the candidates."
                   type buffer-name mode type cli)
-         (interactive (list (openstack-read-id
-                             ,type
-                             ,(openstack-define-resource--doc "OpenStack %s ID: "
-                                                              type))))
-         (let ((openstack-buffer-name ,buffer-name))
-           (openstack-display id #',mode)))
+         (interactive)
+         (if id
+             (let ((openstack-buffer-name ,buffer-name))
+               (openstack-display id #',mode))
+           (list-collection-display
+            (openstack--collection ,type)
+            ,(openstack-define-resource--doc "OpenStack %s ID: " type))))
 
        (define-derived-mode ,mode openstack-mode
          ,title
@@ -4253,20 +4306,9 @@ the definition to the client arguments.  A resource without them
 ignores the prefix argument."
                   noun list-buffer-name list-mode noun cli)
          (interactive "P")
-         (let* ((buffer-name (if scope
-                                 (openstack-list--scope-buffer-name
-                                  ,list-buffer-name scope)
-                               ,list-buffer-name))
-                (buf (get-buffer-create buffer-name))
-                (origin (current-buffer)))
-           (with-current-buffer buf
-             (,list-mode)
-             (setq-local openstack-list--prefix-arguments
-                         (and arg ',list-prefix-arguments))
-             (setq-local openstack-list--scope scope)
-             (setq-local openstack--origin-buffer origin)
-             (openstack--refresh))
-           (pop-to-buffer buf)))
+         (list-collection-display-list
+          (openstack--collection ,type)
+          (list :arg arg :scope scope)))
 
        (define-derived-mode ,list-mode openstack-list-mode
          ,(openstack-define-resource--doc "OpenStack %s" plural)
@@ -4299,6 +4341,7 @@ name, no scope and no arguments of its own."
               :url-suffix ,url-suffix
               :fields ',fields
               :fields-variable ',fields-var
+              :list-buffer-name ',list-buffer-name
               :list-fields ',list-fields
               :list-fields-variable ',list-fields-var
               :list-arguments ',list-arguments
