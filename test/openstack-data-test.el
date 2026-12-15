@@ -267,6 +267,194 @@ The comparison walks the list with a loop; a cdr recursion exhausts
       (should (equal calls '(("server" "show" "srv-1")
                              ("server" "show" "srv-1")))))))
 
+(ert-deftest openstack-resource-cache-separates-contexts ()
+  "Cache keys include the cloud context of the environment."
+  (let ((openstack-resource--list-cache nil)
+        (openstack-resource--show-cache nil)
+        (openstack-program "openstack")
+        (calls nil)
+        (answers (list '(:one) :show-one '(:two) :show-two)))
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (args)
+                 (push args calls)
+                 (pop answers))))
+      (let ((process-environment '("OS_AUTH_URL=https://one.example")))
+        (should (equal (openstack-resource-list-cached "server") '(:one)))
+        (should (eq (openstack-resource-show-cached "server" "srv-1")
+                    :show-one)))
+      (let ((process-environment '("OS_AUTH_URL=https://two.example")))
+        (should (equal (openstack-resource-list-cached "server") '(:two)))
+        (should (eq (openstack-resource-show-cached "server" "srv-1")
+                    :show-two)))
+      ;; Returning to the first context reads its cached answers.
+      (let ((process-environment '("OS_AUTH_URL=https://one.example")))
+        (should (equal (openstack-resource-list-cached "server") '(:one)))
+        (should (eq (openstack-resource-show-cached "server" "srv-1")
+                    :show-one)))
+      (should (= (length calls) 4)))))
+
+(ert-deftest openstack-resource-cache-separates-token-contexts ()
+  "Two token-only sessions with the same auth URL do not share entries."
+  (let ((openstack-resource--show-cache nil)
+        (openstack-resource--show-requests nil)
+        (openstack-program "openstack")
+        (calls 0))
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (_args)
+                 (cl-incf calls)
+                 :data)))
+      (let ((process-environment
+             '("OS_AUTH_URL=https://identity.example"
+               "OS_TOKEN=token-a")))
+        (should (eq (openstack-resource-show-cached "server" "srv-token")
+                    :data)))
+      (let ((process-environment
+             '("OS_AUTH_URL=https://identity.example"
+               "OS_TOKEN=token-b")))
+        (should (eq (openstack-resource-show-cached "server" "srv-token")
+                    :data)))
+      (should (= calls 2)))))
+
+(ert-deftest openstack-resource-show-cache-keys-the-parent ()
+  "A resource shown through a parent caches one entry per parent."
+  (let ((openstack-resource--show-cache nil)
+        (calls nil))
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (args) (push args calls) :data)))
+      (should (eq (openstack-resource-show-cached
+                   "member" "m-1" nil "p-1")
+                  :data))
+      (should (eq (openstack-resource-show-cached
+                   "member" "m-1" nil "p-1")
+                  :data))
+      (should (= (length calls) 1))
+      (should (member '("loadbalancer" "member" "show" "p-1" "m-1")
+                      calls))
+      (should (eq (openstack-resource-show-cached
+                   "member" "m-1" nil "p-2")
+                  :data))
+      (should (= (length calls) 2))
+      (should (member '("loadbalancer" "member" "show" "p-2" "m-1")
+                      calls)))))
+
+(ert-deftest openstack-resource-show-cache-keeps-stable-fields ()
+  "Stable fields survive expiry and fill missing fields of a new answer."
+  (let* ((openstack-resource--show-cache nil)
+         (openstack-resource-cache-ttl 0)
+         (calls 0)
+         (answers
+          (list
+           (openstack-data-test--row
+            "id" "proj-1" "domain_id" "default" "is_domain" t
+            "name" "old" "enabled" t)
+           (openstack-data-test--row "name" "new"))))
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (_args)
+                 (cl-incf calls)
+                 (pop answers))))
+      (should (equal (openstack-resource-field
+                      (openstack-resource-show-cached "project" "proj-1")
+                      "name")
+                     "old"))
+      (let ((fresh (openstack-resource-show-cached "project" "proj-1")))
+        (should (= calls 2))
+        (should (equal (openstack-resource-field fresh "name") "new"))
+        ;; The old mutable value is not kept after expiry.
+        (should (null (openstack-resource-field fresh "enabled")))
+        ;; The immutable fields come back from the stable cache.
+        (should (equal (openstack-resource-field fresh "domain_id") "default"))
+        (should (eq (openstack-resource-field fresh "is_domain") t)))
+      (let* ((key (openstack-resource--show-key "project" "proj-1" nil))
+             (entry (assoc key openstack-resource--show-cache))
+             (stable (nth 3 entry)))
+        (should (equal (gethash "domain_id" stable) "default"))
+        (should (null (gethash "name" stable)))))))
+
+(ert-deftest openstack-resource-show-expiry-equal-answer-is-silent ()
+  "An expired fetch with equal content runs no change hook."
+  (let* ((openstack-resource--show-cache nil)
+         (openstack-resource--show-requests nil)
+         (openstack-resource-cache-ttl 0)
+         (events nil)
+         (openstack-resource-change-functions
+          (list (lambda (event) (push event events)))))
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (_args)
+                 (openstack-data-test--row
+                  "id" "proj-1" "domain_id" "default"
+                  "name" "demo"))))
+      (openstack-resource-show-cached "project" "proj-1")
+      (should (= (length events) 1))
+      (setq events nil)
+      (openstack-resource-show-cached "project" "proj-1")
+      (should (null events)))))
+
+(ert-deftest openstack-resource-show-async-fills-the-show-cache ()
+  "A successful async show updates the cache."
+  (let* ((openstack-resource--show-cache nil)
+         (data (openstack-data-test--row "id" "proj-1"
+                                         "name" "demo"))
+         (success nil))
+    (cl-letf (((symbol-function 'openstack-cli-async-request)
+               (cl-function
+                (lambda (_args &key success-fn error-fn)
+                  (ignore error-fn)
+                  (setq success success-fn)
+                  :handle))))
+      (should (eq (openstack-resource-show-async
+                   "project" "proj-1" #'ignore #'ignore)
+                  :handle))
+      (funcall success data))
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (_args) (error "The cache must answer"))))
+      (should (eq (openstack-resource-show-cached "project" "proj-1")
+                  data)))))
+
+(ert-deftest openstack-resource-show-async-latest-fetch-wins ()
+  "An older async answer does not overwrite a newer cache entry."
+  (let ((openstack-resource--show-cache nil)
+        (openstack-resource--show-requests nil)
+        (openstack-resource--show-sequence 0)
+        (successes nil)
+        (newer (openstack-data-test--row "id" "p-1" "name" "newer"))
+        (older (openstack-data-test--row "id" "p-1" "name" "older")))
+    (cl-letf (((symbol-function 'openstack-cli-async-request)
+               (cl-function
+                (lambda (_args &key success-fn error-fn)
+                  (ignore error-fn)
+                  (push success-fn successes)
+                  :handle))))
+      (openstack-resource-show-async "project" "p-1" #'ignore #'ignore)
+      (openstack-resource-show-async "project" "p-1" #'ignore #'ignore))
+    (funcall (car successes) newer)
+    (funcall (cadr successes) older)
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (_args) (error "The cache must answer"))))
+      (let ((cached (openstack-resource-show-cached "project" "p-1")))
+        (should (eq cached newer))
+        (should (equal (openstack-resource-field cached "name") "newer"))))))
+
+(ert-deftest openstack-resource-invalidate-clears-cache-before-hook ()
+  "An invalidation hook sees the entry gone and can repopulate the cache."
+  (let* ((openstack-resource--show-cache nil)
+         (openstack-resource--show-requests nil)
+         (calls 0)
+         (repopulated nil)
+         (openstack-resource-change-functions
+          (list (lambda (event)
+                  (when (eq (plist-get event :event) 'invalidated)
+                    (setq repopulated
+                          (openstack-resource-show-cached "server" "srv-1")))))))
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (_args)
+                 (cl-incf calls)
+                 (if (= calls 1) :old :new))))
+      (should (eq (openstack-resource-show-cached "server" "srv-1") :old))
+      (openstack-resource-invalidate "server" "srv-1")
+      (should (eq repopulated :new))
+      (should (eq (openstack-resource-show-cached "server" "srv-1") :new))
+      (should (= calls 2)))))
+
 (ert-deftest openstack-resource-invalidate-clears-by-scope ()
   "List, show and whole-cache invalidation stay apart."
   (let ((openstack-resource--list-cache nil)
@@ -390,12 +578,12 @@ A Swift container has a name and no UUID."
 (ert-deftest openstack-data-cached-lookups ()
   "Cached lookups read rows and never run the client."
   (let ((openstack-resource--list-cache
-         (list (cons "server"
+         (list (cons (openstack-resource--list-key "server")
                      (cons 0 (list (openstack-data-test--row
                                     "ID" "srv-1" "Name" "web-1")
                                    (openstack-data-test--row
                                     "ID" "srv-2" "Name" ""))))
-               (cons "network"
+               (cons (openstack-resource--list-key "network")
                      (cons 0 (list (openstack-data-test--row
                                     "ID" "net-1" "Name" "provider")))))))
     (cl-letf (((symbol-function 'openstack-cli-request)
@@ -416,8 +604,10 @@ A Swift container has a name and no UUID."
                                            "Image ID" "img-1"))
          (image (openstack-data-test--row "ID" "img-1" "Name" "ubuntu"))
          (openstack-resource--list-cache
-          (list (cons "server" (cons 0 (list server)))
-                (cons "image" (cons 0 (list image))))))
+          (list (cons (openstack-resource--list-key "server")
+                      (cons 0 (list server)))
+                (cons (openstack-resource--list-key "image")
+                      (cons 0 (list image))))))
     (should (equal (openstack-resource-cached-references "img-1")
                    (list (list :type "server"
                                :id "srv-1"

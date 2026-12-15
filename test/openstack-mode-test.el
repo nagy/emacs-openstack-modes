@@ -523,6 +523,95 @@ adds nothing."
     (revert-buffer)
     (should (string-match-p "ID: res-123" (buffer-string)))))
 
+(ert-deftest openstack-mode-show-cache-reopens-and-revert-refreshes ()
+  "A closed show buffer reopens from cache; revert forces a fresh fetch."
+  (let ((openstack-resource--show-cache nil)
+        (openstack-auto-revert nil)
+        (openstack-buffer-name "*OpenStack cache test*")
+        (data (make-hash-table :test #'equal))
+        (sync-calls 0)
+        (async-calls 0)
+        (async-success nil)
+        buf)
+    (puthash "id" "srv-cache-test" data)
+    (puthash "name" "web-cache" data)
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (_args)
+                 (cl-incf sync-calls)
+                 data))
+              ((symbol-function 'openstack-cli-async-request)
+               (cl-function
+                (lambda (_args &key success-fn error-fn)
+                  (ignore error-fn)
+                  (cl-incf async-calls)
+                  (setq async-success success-fn)
+                  :handle))))
+      (unwind-protect
+          (progn
+            (setq buf (openstack-buffer "srv-cache-test"
+                                       #'openstack-server-mode))
+            (should (= sync-calls 1))
+            (with-current-buffer buf
+              (should openstack--rendered)
+              (should (string-match-p "ID: +srv-cache-test"
+                                      (buffer-string))))
+            ;; Closing and reopening the buffer hits the show cache.
+            (kill-buffer buf)
+            (setq buf (openstack-buffer "srv-cache-test"
+                                       #'openstack-server-mode))
+            (should (= sync-calls 1))
+            (with-current-buffer buf
+              (should openstack--rendered)
+              ;; A revert bypasses the cache and fetches asynchronously.
+              (revert-buffer)
+              (should (= async-calls 1))
+              (should openstack--pending)
+              (funcall async-success data)
+              (should-not openstack--pending)))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
+
+(ert-deftest openstack-mode-cache-hit-refresh-keeps-nested-async-pending ()
+  "A synchronous cache hit does not clobber a nested async refresh."
+  (let ((openstack-resource--show-cache nil)
+        (openstack-resource--show-requests nil)
+        (openstack-auto-revert nil)
+        (openstack-buffer-name "*OpenStack nested refresh test*")
+        (data (make-hash-table :test #'equal))
+        (async-calls 0)
+        (async-success nil)
+        buf)
+    (puthash "id" "srv-nested-test" data)
+    (puthash "name" "web-nested" data)
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (_args) data))
+              ((symbol-function 'openstack-cli-async-request)
+               (cl-function
+                (lambda (_args &key success-fn error-fn)
+                  (ignore error-fn)
+                  (cl-incf async-calls)
+                  (setq async-success success-fn)
+                  :handle))))
+      (unwind-protect
+          (progn
+            (setq buf (openstack-buffer "srv-nested-test"
+                                       #'openstack-server-mode))
+            (with-current-buffer buf
+              (setq openstack--refresh-requested :force)
+              (openstack--refresh)
+              (should (= async-calls 1))
+              (should (eq openstack--pending :handle))
+              (funcall async-success data)
+              (should-not openstack--pending)))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
+
+(ert-deftest openstack-mode-kill-pending-clears-refresh-requested ()
+  "Cancelling a fetch forgets a refresh that was waiting for it."
+  (openstack-test--with-resource-buffer
+    (setq-local openstack--pending nil
+                openstack--refresh-requested :force)
+    (openstack--kill-pending)
+    (should-not openstack--refresh-requested)))
+
 (ert-deftest openstack-mode-refresh-async-render ()
   "Delivered data renders asynchronously through the fetch pipeline.
 The fetch callback renders into the buffer after the fetch
@@ -2433,6 +2522,8 @@ once, so a definition and its generated commands cannot drift."
       (should (eq (plist-get definition :display) display))
       (should (eq (plist-get definition :list-mode) list-mode))
       (should (eq (plist-get definition :list-display) list-display))
+      (let ((stable (plist-get definition :stable-fields)))
+        (should (and stable (cl-every #'stringp stable))))
       (dolist (function (list mode display list-mode list-display))
         (should (fboundp function)))
       (should (equal (openstack-resource-type-for-mode mode) type))
@@ -2651,7 +2742,9 @@ opened buffer in `openstack-test--shown-buffer'."
   `(progn
      (setq openstack-test--shown nil
            openstack-test--shown-buffer nil)
-     (cl-letf (((symbol-function 'openstack-resource-show-async)
+     (cl-letf (((symbol-function 'openstack-resource-show-cached)
+                (lambda (&rest _) nil))
+               ((symbol-function 'openstack-resource-show-async)
                 (lambda (&rest _) nil))
                ((symbol-function 'openstack-server-display)
                 (lambda (id)

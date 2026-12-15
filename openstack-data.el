@@ -116,8 +116,10 @@ The cached entry points, `openstack-resource-list-cached' and
 `openstack-resource-show-cached', return an answer older than this
 many seconds only by fetching it again.  Set this to nil to keep
 entries forever, or run `openstack-resource-invalidate' to drop
-them by hand.  The interactive modes ignore the cache: a refresh
-always asks the client."
+them by hand.  A resource display reads the show cache when its
+buffer opens; a refresh or `revert-buffer' always asks the client.
+Fields named by `:stable-fields' of a resource definition stay in
+the show cache after the TTL and are merged into a later answer."
   :type '(choice (number :tag "Seconds") (const :tag "Never expire" nil))
   :group 'openstack-data)
 
@@ -129,9 +131,9 @@ always asks the client."
 Each plist holds :type, :cli, :noun, :title, :id-prefix,
 :url-suffix, :fields, :fields-variable, :list-fields,
 :list-fields-variable, :list-arguments, :list-arguments-variable,
-:list-prefix-arguments, :show-arguments, :value-formatters,
-:reference-resolver, :parent, :mode, :display, :list-mode and
-:list-display.  A new
+:list-prefix-arguments, :show-arguments, :stable-fields,
+:value-formatters, :reference-resolver, :parent, :mode, :display,
+:list-mode and :list-display.  A new
 keyword that the data layer must honor belongs in this plist too,
 or a mode and a library consumer read different facts.  The
 registry is the single source of truth for the resource names:
@@ -246,19 +248,35 @@ the command needs a PARENT-ID that is missing, and
                                            &optional parent-id)
   "Fetch the data of resource TYPE with ID asynchronously.
 Call SUCCESS-FN with the parsed JSON, or ERROR-FN with an
-`openstack-cli-error' condition.  PARENT-ID fills the `:parent'
-slot of the `:show-arguments' template of the definition.  Signal
-`openstack-resource-error' for an unknown TYPE, and `user-error'
-when a callback is missing or the command needs a PARENT-ID that
-is missing.  Return the transport request handle; pass it to
-`openstack-resource-cancel' to cancel the fetch, which then calls
-neither callback."
+`openstack-cli-error' condition.  A successful answer updates the
+show cache, including the `:stable-fields' of the definition.
+PARENT-ID fills the `:parent' slot of the `:show-arguments'
+template of the definition.  Signal `openstack-resource-error' for
+an unknown TYPE, and `user-error' when a callback is missing or
+the command needs a PARENT-ID that is missing.  Return the
+transport request handle; pass it to `openstack-resource-cancel' to
+cancel the fetch, which then calls neither callback."
   (openstack--definition-or-error type)
-  (openstack-cli-async-request
-   (append (openstack--cli-arguments type "show")
-           (openstack-resource-show-arguments type id parent-id))
-   :success-fn success-fn
-   :error-fn error-fn))
+  (let* ((key (openstack-resource--show-key type id parent-id))
+         (old-entry (assoc key openstack-resource--show-cache))
+         (old (and old-entry (nth 2 old-entry)))
+         (token (openstack-resource--show-claim key)))
+    (openstack-resource--show-prune key)
+    (openstack-cli-async-request
+     (append (openstack--cli-arguments type "show")
+             (openstack-resource-show-arguments type id parent-id))
+     :success-fn
+     (lambda (data)
+       (if (openstack-resource--show-release key token)
+           (funcall success-fn
+                    (openstack-resource--show-store
+                     key type id data old))
+         (funcall success-fn data)))
+     :error-fn
+     (lambda (err)
+       (when (openstack-resource--show-release key token)
+         (openstack-resource--show-prune key))
+       (funcall error-fn err)))))
 
 (defun openstack-resource-arguments (type)
   "Return the extra `RESOURCE list' arguments of resource TYPE.
@@ -433,10 +451,13 @@ REQUEST is nil or already finished."
 ;;; Cache
 
 ;; The cache lives here, in the data layer, so every caller shares
-;; one answer: a prompt, a list buffer and another package read the
-;; same rows.  Two alists keep the list rows and the show data apart,
-;; keyed by type and by (TYPE . ID).  The interactive modes bypass
-;; the cache on purpose: a refresh must show the cloud as it is now.
+;; one answer: a prompt, a display buffer and another package read
+;; the same rows.  Two alists keep the list rows and the show data
+;; apart.  Every key starts with the cloud context, then the type,
+;; and the show key adds the ID and the parent ID.  A successful show
+;; fetch also keeps the immutable `:stable-fields' of its definition
+;; after the snapshot expires.  A refresh bypasses the cache and asks
+;; the client for fresh data.
 
 (defvar openstack-resource-change-functions nil
   "Abnormal hook run when a cached client answer changes.
@@ -450,14 +471,47 @@ Each function receives one plist with these keys:
   :new    the new value, or nil after an invalidation
 
 A fetch that returns the same content as the cached value signals
-nothing, so a consumer sees real changes only.  The interactive
-modes bypass the cache, so this hook reports the cache only.")
+nothing, so a consumer sees real changes only.")
 
 (defvar openstack-resource--list-cache nil
-  "Alist of resource type to a cons of type, fetch time and list rows.")
+  "Alist of (CONTEXT TYPE) to a cons of key, fetch time and list rows.")
 
 (defvar openstack-resource--show-cache nil
-  "Alist of (TYPE . ID) to a cons of key, fetch time and show data.")
+  "Alist of (CONTEXT TYPE ID PARENT) to a cons of key, time, data and stable.
+The data slot is nil once the entry is older than the TTL; the
+fourth slot keeps the immutable fields of the definition.")
+
+(defvar openstack-resource--show-requests nil
+  "Alist of show cache key to the token of its latest fetch.")
+
+(defvar openstack-resource--show-sequence 0
+  "Counter that gives each show fetch a fresh token.")
+
+(defun openstack-resource--cache-context ()
+  "Return the cloud context digest of the current environment.
+Hash `openstack-program' and every OS_* environment variable,
+credentials included, so a token-only session cannot collide with
+another session; keep no clear credential in the key."
+  (let (entries)
+    (dolist (entry process-environment)
+      (when (and (stringp entry)
+                 (string-match "\\`OS_[A-Za-z0-9_]+=" entry))
+        (push entry entries)))
+    (secure-hash 'sha256
+                 (concat (or openstack-program "")
+                         "\0"
+                         (mapconcat #'identity (sort entries #'string<)
+                                    "\0")))))
+
+(defun openstack-resource--list-key (type)
+  "Return the list cache key of resource TYPE."
+  (declare (side-effect-free t))
+  (list (openstack-resource--cache-context) type))
+
+(defun openstack-resource--show-key (type id parent-id)
+  "Return the show cache key of TYPE, ID and PARENT-ID."
+  (declare (side-effect-free t))
+  (list (openstack-resource--cache-context) type id parent-id))
 
 (defun openstack-resource--cache-put (cache key value)
   "Return CACHE, an alist, with KEY bound to VALUE and the current time."
@@ -471,6 +525,97 @@ modes bypass the cache, so this hook reports the cache only.")
   (or (null openstack-resource-cache-ttl)
       (< (- (float-time) (cadr cell))
          openstack-resource-cache-ttl)))
+
+(defun openstack-resource--show-prune (key)
+  "Drop expired show data of KEY while keeping its stable fields.
+Return the cache entry of KEY, or nil."
+  (let ((entry (assoc key openstack-resource--show-cache)))
+    (when (and entry (nth 2 entry)
+               (not (openstack-resource--cache-fresh-p entry)))
+      (setq openstack-resource--show-cache
+            (cons (list key (nth 1 entry) nil (nth 3 entry))
+                  (assoc-delete-all key openstack-resource--show-cache))))
+    (assoc key openstack-resource--show-cache)))
+
+(defun openstack-resource--show-claim (key)
+  "Mark KEY as the latest show fetch and return its token."
+  (let ((token (cl-incf openstack-resource--show-sequence)))
+    (setq openstack-resource--show-requests
+          (cons (cons key token)
+                (assoc-delete-all key openstack-resource--show-requests)))
+    token))
+
+(defun openstack-resource--show-release (key token)
+  "Forget KEY and TOKEN when TOKEN is still the latest fetch of KEY.
+Return non-nil when KEY still belongs to TOKEN."
+  (when (equal (cdr (assoc key openstack-resource--show-requests)) token)
+    (setq openstack-resource--show-requests
+          (assoc-delete-all key openstack-resource--show-requests))
+    t))
+
+(defun openstack-resource--stable-subset (type data)
+  "Return the `:stable-fields' of TYPE from show DATA.
+The result is a hash table, or nil when DATA has none of them."
+  (when (hash-table-p data)
+    (let ((fields (plist-get (openstack-resource-definition type)
+                             :stable-fields))
+          (table (make-hash-table :test #'equal))
+          found)
+      (when fields
+        (maphash
+         (lambda (key value)
+           (when (and (stringp key)
+                      (cl-some (lambda (field)
+                                 (string-equal-ignore-case key field))
+                               fields))
+             (puthash key value table)
+             (setq found t)))
+         data))
+      (and found table))))
+
+(defun openstack-resource--stable-merge (previous current)
+  "Merge stable field tables PREVIOUS and CURRENT."
+  (when (or (hash-table-p previous) (hash-table-p current))
+    (let ((table (make-hash-table :test #'equal)))
+      (when (hash-table-p previous)
+        (maphash (lambda (key value) (puthash key value table)) previous))
+      (when (hash-table-p current)
+        (maphash
+         (lambda (key value)
+           (dolist (old-key (hash-table-keys table))
+             (when (string-equal-ignore-case old-key key)
+               (remhash old-key table)))
+           (puthash key value table))
+         current))
+      (and (> (hash-table-count table) 0) table))))
+
+(defun openstack-resource--stable-fill (stable data)
+  "Add cached STABLE fields missing from show DATA."
+  (when (and (hash-table-p stable) (hash-table-p data))
+    (maphash
+     (lambda (key value)
+       (unless (cl-some (lambda (data-key)
+                          (string-equal-ignore-case data-key key))
+                        (hash-table-keys data))
+         (puthash key value data)))
+     stable))
+  data)
+
+(defun openstack-resource--show-store (key type id data old)
+  "Store KEY, TYPE, ID and show DATA, and return DATA.
+Keep the immutable fields of the definition in the cache, fill
+any missing stable field of DATA from the cache, and report OLD
+as the previous snapshot to the change hook."
+  (let* ((entry (assoc key openstack-resource--show-cache))
+         (stable (openstack-resource--stable-merge
+                  (nth 3 entry)
+                  (openstack-resource--stable-subset type data)))
+         (data (openstack-resource--stable-fill stable data)))
+    (setq openstack-resource--show-cache
+          (cons (list key (float-time) data stable)
+                (assoc-delete-all key openstack-resource--show-cache)))
+    (openstack-resource--notify type id 'show old data 'fetched)
+    data))
 
 (defun openstack--data-equal-p (a b)
   "Return non-nil when client answers A and B have the same content.
@@ -519,7 +664,8 @@ back as it is, and a type without an entry returns nil.  The ID
 prompts, the link adapters and `openstack-resource-cached-name'
 read the cache this way."
   (declare (side-effect-free t))
-  (cddr (assoc type openstack-resource--list-cache)))
+  (cddr (assoc (openstack-resource--list-key type)
+               openstack-resource--list-cache)))
 
 (defun openstack-resource-list-cached (type &optional force)
   "Return the list rows of resource TYPE, from the cache when fresh.
@@ -528,67 +674,85 @@ older than `openstack-resource-cache-ttl', or when FORCE is
 non-nil.  Signal `openstack-resource-error' for an unknown TYPE,
 and `openstack-cli-error' when the fetch fails."
   (openstack--definition-or-error type)
-  (let* ((entry (assoc type openstack-resource--list-cache))
+  (let* ((key (openstack-resource--list-key type))
+         (entry (assoc key openstack-resource--list-cache))
          (old (and entry (cddr entry))))
     (if (and (not force) entry (openstack-resource--cache-fresh-p entry))
         old
       (let ((rows (openstack-resource-list type)))
         (setq openstack-resource--list-cache
               (openstack-resource--cache-put openstack-resource--list-cache
-                                             type rows))
+                                             key rows))
         (openstack-resource--notify type nil 'list old rows 'fetched)
         rows))))
 
-(defun openstack-resource-show-cached (type id &optional force)
+(defun openstack-resource-show-cached (type id &optional force parent-id)
   "Return the show data of resource TYPE with ID, from the cache.
 Fetch with `openstack-resource-show' when the entry is missing or
 older than `openstack-resource-cache-ttl', or when FORCE is
-non-nil.  Signal `openstack-resource-error' for an unknown TYPE,
-and `openstack-cli-error' when the fetch fails."
+non-nil.  PARENT-ID fills the parent slot of the show command and
+is part of the cache key.  Keep the `:stable-fields' of the
+definition across expiry and merge missing stable fields into a
+fresh answer.  Signal `openstack-resource-error' for an unknown
+TYPE, and `openstack-cli-error' when the fetch fails."
   (openstack--definition-or-error type)
-  (let* ((key (cons type id))
-         (entry (assoc key openstack-resource--show-cache))
-         (old (and entry (cddr entry))))
-    (if (and (not force) entry (openstack-resource--cache-fresh-p entry))
+  (let* ((key (openstack-resource--show-key type id parent-id))
+         (before (assoc key openstack-resource--show-cache))
+         (old (and before (nth 2 before)))
+         (entry (openstack-resource--show-prune key)))
+    (if (and (not force) old (openstack-resource--cache-fresh-p entry))
         old
-      (let ((data (openstack-resource-show type id)))
-        (setq openstack-resource--show-cache
-              (openstack-resource--cache-put openstack-resource--show-cache
-                                             key data))
-        (openstack-resource--notify type id 'show old data 'fetched)
-        data))))
+      (let ((token (openstack-resource--show-claim key)))
+        (condition-case err
+            (let ((data (openstack-resource-show type id parent-id)))
+              (if (openstack-resource--show-release key token)
+                  (openstack-resource--show-store key type id data old)
+                data))
+          (error
+           (when (openstack-resource--show-release key token)
+             (openstack-resource--show-prune key))
+           (signal (car err) (cdr err))))))))
 
 (defun openstack-resource-invalidate (&optional type id)
   "Drop cached client answers.
-With TYPE and ID, drop the show data of that resource.  With TYPE
-alone, drop the list rows of that type.  Without arguments, drop
-every answer.  Run `openstack-resource-change-functions' for every
-entry that goes.  Return nil."
+With TYPE and ID, drop the show data of that resource in every
+cloud context.  With TYPE alone, drop the list rows of that type
+in every context.  Without arguments, drop every answer.  Run
+`openstack-resource-change-functions' for every entry that goes.
+Return nil."
   (cond
    ((and type id)
-    (let* ((key (cons type id))
-           (entry (assoc key openstack-resource--show-cache)))
-      (setq openstack-resource--show-cache
-            (assoc-delete-all key openstack-resource--show-cache))
-      (when entry
-        (openstack-resource--notify type id 'show (cddr entry) nil
+    (let (kept removed)
+      (dolist (cell openstack-resource--show-cache)
+        (if (and (equal (nth 1 (car cell)) type)
+                 (equal (nth 2 (car cell)) id))
+            (push cell removed)
+          (push cell kept)))
+      (setq openstack-resource--show-cache (nreverse kept))
+      (dolist (cell (nreverse removed))
+        (openstack-resource--notify type id 'show (nth 2 cell) nil
                                     'invalidated))))
    (type
-    (let ((entry (assoc type openstack-resource--list-cache)))
-      (setq openstack-resource--list-cache
-            (assoc-delete-all type openstack-resource--list-cache))
-      (when entry
-        (openstack-resource--notify type nil 'list (cddr entry) nil
+    (let (kept removed)
+      (dolist (cell openstack-resource--list-cache)
+        (if (equal (nth 1 (car cell)) type)
+            (push cell removed)
+          (push cell kept)))
+      (setq openstack-resource--list-cache (nreverse kept))
+      (dolist (cell (nreverse removed))
+        (openstack-resource--notify type nil 'list (cddr cell) nil
                                     'invalidated))))
    (t
-    (dolist (cell openstack-resource--list-cache)
-      (openstack-resource--notify (car cell) nil 'list (cddr cell) nil
-                                  'invalidated))
-    (dolist (cell openstack-resource--show-cache)
-      (openstack-resource--notify (car (car cell)) (cdr (car cell)) 'show
-                                  (cddr cell) nil 'invalidated))
-    (setq openstack-resource--list-cache nil
-          openstack-resource--show-cache nil)))
+    (let ((lists openstack-resource--list-cache)
+          (shows openstack-resource--show-cache))
+      (setq openstack-resource--list-cache nil
+            openstack-resource--show-cache nil)
+      (dolist (cell lists)
+        (openstack-resource--notify (nth 1 (car cell)) nil 'list
+                                    (cddr cell) nil 'invalidated))
+      (dolist (cell shows)
+        (openstack-resource--notify (nth 1 (car cell)) (nth 2 (car cell))
+                                    'show (nth 2 cell) nil 'invalidated)))))
   nil)
 
 ;;; Field access

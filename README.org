@@ -591,9 +591,19 @@ Unchanged refreshes are skipped, so the mark appears only on a real change.
 
 ** Caching and completion
 
-The cache lives in the data layer, so prompts, list buffers, and library consumers share one answer.
-Interactive refreshes bypass it deliberately: a refresh must show the cloud as it is now.
+The cache lives in the data layer, so prompts, display buffers, and library consumers share one answer.
+Its key includes the cloud context of the environment, the resource type, the ID, and the parent ID;
+changing cloud or profile cannot reuse an answer from another one.
 =openstack-resource-cache-ttl= controls how long a cached answer stays fresh, and the invalidation functions in [[*Library][Library]] drop one answer or all of them.
+
+Opening a resource show buffer reads the cache synchronously.
+A fresh entry renders at once without a client call.
+A missing or stale entry waits for one =RESOURCE show= call and renders once; there is no partial prefill.
+Manual and automatic refreshes bypass the cache and fetch asynchronously.
+
+Fields named by =:stable-fields= of a resource definition are immutable in the OpenStack API.
+They stay in the show cache after the TTL, and they fill missing fields of a later answer.
+Mutable fields expire with the snapshot.
 
 =openstack-open-id= resolves a typed ID through the cache only.
 It does not sweep every =RESOURCE list= command, because each sweep costs one client call and one fresh authentication per type.
@@ -666,12 +676,15 @@ The same rule holds for show field order through =openstack-resource-fields=.
 
 ** Use the cache
 
-The cached entry points follow =openstack-resource-cache-ttl=:
+The cached entry points follow =openstack-resource-cache-ttl=.
+Their keys include the cloud context of the environment, the type, the ID, and the parent ID.
+Show entries keep the immutable =:stable-fields= of the definition after the snapshot expires:
 
 #+begin_src elisp
 ;; Cached, synchronous: no client call while the entry stays fresh
 (openstack-resource-list-cached "server")
 (openstack-resource-show-cached "server" id)
+(openstack-resource-show-cached "member" id nil pool-id)
 
 ;; The rows only, stale or not: never calls the client
 (openstack-resource-cached-rows "server")
@@ -682,6 +695,8 @@ The cached entry points follow =openstack-resource-cache-ttl=:
 (openstack-resource-invalidate)
 #+end_src
 
+A successful async show updates the show cache.
+Display buffers read the cache when they open; a refresh bypasses it.
 A cache change runs =openstack-resource-change-functions= with one plist containing =:type=, =:id=, =:kind=, =:event=, =:old=, and =:new=.
 An answer equal to the cached one signals nothing.
 
@@ -791,6 +806,7 @@ The optional keys are:
 | =:list-arguments=        | Extra arguments for =RESOURCE list=                               |
 | =:list-prefix-arguments= | Extra list arguments when the display command gets a prefix       |
 | =:show-arguments=        | Argument template after =show=, using =:id= and =:parent=         |
+| =:stable-fields=         | Immutable show fields that stay cached after the TTL              |
 | =:parent=                | Parent type, ID field or fields, and list-filter arguments        |
 | =:reference-resolver=    | Function of field, value and data overriding a reference type     |
 

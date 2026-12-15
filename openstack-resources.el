@@ -43,6 +43,7 @@
 ;;   :id-prefix      leading dashboard URL segments (default: the type)
 ;;   :url-suffix     trailing dashboard URL segments (default: none)
 ;;   :fields         fields the show mode renders first
+;;   :stable-fields  show fields that are immutable in the API
 ;;   :list-fields    columns the list mode shows first
 ;;   :list-arguments extra client arguments of `RESOURCE list'
 ;;   :parent         parent spec of the resource: the type that owns
@@ -70,6 +71,7 @@
             "OS-EXT-AZ:availability_zone" "project_id"
             "flavor" "addresses" "image"
             "created_at" "updated_at")
+  :stable-fields '("id" "project_id" "tenant_id" "user_id" "created")
   :parent '(:type "project" :field "project_id"
             :arguments ("--project" :id))
   :list-fields '("ID" "Name" "Status" "Host" "Task State"
@@ -83,6 +85,9 @@
   :fields '("name" "status" "size" "volume_type" "bootable"
             "attachments" "availability_zone"
             "created_at" "updated_at")
+  :stable-fields '("id" "project_id" "os-vol-tenant-attr:tenant_id"
+                   "tenant_id" "user_id" "created_at"
+                   "source_volid" "snapshot_id")
   :parent '(:type "project"
             :field ("os-vol-tenant-attr:tenant_id" "project_id" "tenant_id")
             :arguments ("--project" :id))
@@ -96,6 +101,7 @@
   :id-prefix "images"
   :fields '("name" "status" "visibility" "disk_format" "container_format"
             "size" "owner" "tags" "created_at" "updated_at")
+  :stable-fields '("id" "created_at" "disk_format" "container_format")
   :value-formatters '(("size" . openstack--format-size)
                       ("virtual_size" . openstack--format-size))
   :parent '(:type "project" :field "owner"
@@ -115,6 +121,8 @@
             "provider:network_type" "provider:physical_network"
             "provider:segmentation_id" "mtu"
             "created_at" "updated_at")
+  :stable-fields '("id" "project_id" "tenant_id" "created_at"
+                   "provider:network_type" "provider:physical_network")
   :parent '(:type "project" :field ("project_id" "tenant_id")
             :arguments ("--project" :id))
   :list-fields '("ID" "Name" "Status" "Subnets" "Shared"
@@ -147,6 +155,7 @@ equals `domain_id'; any other parent is the project that
   :id-prefix "identity/domains"
   :url-suffix "/detail"
   :fields '("name" "enabled" "description" "options")
+  :stable-fields '("id")
   :list-fields '("ID" "Name" "Enabled" "Description"))
 
 ;;; Projects
@@ -164,6 +173,7 @@ equals `domain_id'; any other parent is the project that
   :url-suffix "/detail"
   :fields '("name" "enabled" "description" "domain_id" "parent_id"
             "is_domain" "tags" "options")
+  :stable-fields '("id" "domain_id" "is_domain")
   :reference-resolver 'openstack--project-parent-reference-type
   :list-arguments '("--long")
   :list-fields '("ID" "Name" "Enabled" "Domain ID" "Description"))
@@ -183,6 +193,7 @@ equals `domain_id'; any other parent is the project that
   :fields '("container" "bytes_used" "object_count" "storage_policy"
             "read_acl" "write_acl" "account" "sync_to" "sync_key"
             "properties")
+  :stable-fields '("container" "account")
   :list-fields '("Name" "Bytes" "Count")
   :list-arguments '("--long"))
 
@@ -200,6 +211,8 @@ equals `domain_id'; any other parent is the project that
             "enable_dhcp" "dns_nameservers" "subnetpool_id"
             "allocation_pools" "host_routes" "project_id"
             "created_at" "updated_at")
+  :stable-fields '("id" "network_id" "project_id" "tenant_id"
+                   "ip_version" "cidr" "created_at")
   :parent '(:type "network" :field "network_id"
             :arguments ("--network" :id))
   :list-fields '("ID" "Name" "Network" "Subnet"))
@@ -218,6 +231,7 @@ equals `domain_id'; any other parent is the project that
   :fields '("name" "status" "mac_address" "fixed_ips" "device_owner"
             "device_id" "network_id" "security_group_ids"
             "admin_state_up" "created_at" "updated_at")
+  :stable-fields '("id" "network_id" "project_id" "tenant_id" "created_at")
   :parent '(:type "network" :field "network_id"
             :arguments ("--network" :id))
   :list-fields '("ID" "Name" "MAC Address" "Fixed IP Addresses" "Status"))
@@ -234,6 +248,7 @@ equals `domain_id'; any other parent is the project that
   :fields '("name" "status" "admin_state_up" "ha" "distributed"
             "external_gateway_info" "interfaces_info" "routes"
             "project_id" "created_at" "updated_at")
+  :stable-fields '("id" "project_id" "tenant_id" "created_at")
   :parent '(:type "project" :field "project_id"
             :arguments ("--project" :id))
   :list-fields '("ID" "Name" "Status" "State" "Project"))
@@ -250,6 +265,8 @@ equals `domain_id'; any other parent is the project that
   :id-prefix "admin/flavors"
   :fields '("name" "vcpus" "ram" "disk" "ephemeral" "swap"
             "is_public" "rxtx_factor" "extra_specs" "description")
+  :stable-fields '("id" "vcpus" "ram" "disk" "ephemeral" "swap"
+                   "rxtx_factor")
   :list-fields '("ID" "Name" "RAM" "Disk" "Ephemeral" "VCPUs"
                  "Is Public"))
 
@@ -267,6 +284,7 @@ equals `domain_id'; any other parent is the project that
   :id-prefix "project/security_groups"
   :fields '("name" "description" "rules" "project_id" "shared"
             "stateful" "tags" "created_at" "updated_at")
+  :stable-fields '("id" "project_id" "tenant_id" "created_at")
   :parent '(:type "project" :field "project_id"
             :arguments ("--project" :id))
   :list-fields '("ID" "Name" "Description" "Project" "Tags" "Shared"))
@@ -295,6 +313,8 @@ equals `domain_id'; any other parent is the project that
             "flavor_id" "availability_zone" "admin_state_up"
             "description" "project_id" "tags"
             "created_at" "updated_at")
+  :stable-fields '("id" "project_id" "vip_address" "vip_network_id"
+                   "vip_subnet_id" "vip_port_id")
   :parent '(:type "project" :field "project_id"
             :arguments ("--project" :id))
   :list-fields '("id" "name" "provisioning_status"
@@ -317,6 +337,8 @@ equals `domain_id'; any other parent is the project that
             "loadbalancers" "admin_state_up" "connection_limit"
             "sni_container_refs" "description" "project_id"
             "tags" "created_at" "updated_at")
+  :stable-fields '("id" "project_id" "protocol" "protocol_port"
+                   "loadbalancers")
   :parent '(:type "load-balancer" :field "loadbalancers"
             :arguments ("--loadbalancer" :id))
   :list-fields '("id" "name" "default_pool_id" "protocol"
@@ -336,6 +358,7 @@ equals `domain_id'; any other parent is the project that
             "listeners" "loadbalancers" "session_persistence"
             "admin_state_up" "description" "project_id" "tags"
             "created_at" "updated_at")
+  :stable-fields '("id" "project_id" "protocol" "loadbalancers")
   :parent '(:type "load-balancer" :field "loadbalancers"
             :arguments ("--loadbalancer" :id))
   :list-fields '("id" "name" "provisioning_status"
@@ -360,6 +383,8 @@ equals `domain_id'; any other parent is the project that
             "pools" "monitor_address" "monitor_port" "backup"
             "admin_state_up" "project_id" "tags"
             "created_at" "updated_at")
+  :stable-fields '("id" "project_id" "subnet_id" "address"
+                   "protocol_port" "pools")
   :show-arguments '(:parent :id)
   :parent '(:type "pool" :field "pools"
             :arguments (:id))
@@ -385,6 +410,7 @@ equals `domain_id'; any other parent is the project that
             "http_version" "domain_name" "pools" "admin_state_up"
             "description" "project_id" "tags"
             "created_at" "updated_at")
+  :stable-fields '("id" "project_id" "type" "pools")
   :list-fields '("id" "name" "type" "admin_state_up"
                  "project_id"))
 

@@ -776,7 +776,8 @@ command does, answers too."
                                     success-seen success-fn
                                     error-seen error-fn)
                               :process-handle))))
-      (let ((openstack--show-parent parent))
+      (let ((openstack--show-parent parent)
+            (openstack--refresh-force t))
         (should (eq (funcall fetch id (lambda (_data) nil) (lambda (_err) nil))
                     :process-handle)))
       (should (equal args-seen
@@ -787,6 +788,36 @@ command does, answers too."
                                      template))))
       (should (functionp success-seen))
       (should (functionp error-seen)))))
+
+(openstack-resource-test--def-type-tests fetch-cache-on-open
+  (let ((fetch (openstack-resource-test--name type "openstack-%s--fetch"))
+        (cli (plist-get (openstack-resource-test--definition type) :cli))
+        (id (plist-get fixture :show-id))
+        (parent (plist-get fixture :show-parent))
+        (template (or (plist-get fixture :show-arguments) '(:id)))
+        (openstack--show-parent nil)
+        (openstack--refresh-force nil)
+        (openstack-resource--show-cache nil)
+        (calls nil)
+        (data nil))
+    (cl-letf (((symbol-function 'openstack-cli-request)
+               (lambda (args)
+                 (push args calls)
+                 :data)))
+      (let ((openstack--show-parent parent))
+        (funcall fetch id (lambda (value) (setq data value)) #'ignore))
+      (should (eq data :data))
+      (should (equal calls
+                     (list (append (split-string cli)
+                                   (list "show")
+                                   (mapcar (lambda (token)
+                                             (if (eq token :id) id parent))
+                                           template)))))
+      ;; A second open reads the cache and runs no client call.
+      (let ((openstack--show-parent parent))
+        (funcall fetch id (lambda (value) (setq data value)) #'ignore))
+      (should (eq data :data))
+      (should (= (length calls) 1)))))
 
 (openstack-resource-test--def-type-tests render-shows-ordered-fields
   (let ((render (openstack-resource-test--name type "openstack-%s--render"))

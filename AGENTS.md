@@ -50,6 +50,10 @@ tests do.
   fetcher or a field defcustom that the macro can write. When the macro lacks a
   keyword for a new resource, add the keyword and teach the data layer to honor
   it.
+- Every resource definition names its API-immutable show fields in
+  `:stable-fields`. The data layer keys caches by cloud context, type, ID and
+  parent. A show buffer opens through the show cache and renders once; a
+  refresh or `revert-buffer` bypasses the cache and fetches asynchronously.
 - A mode reads and writes resource data through the type-keyed entry points of
   `openstack-data.el`. Never build a client command from a type string in a mode.
 - A fetcher receives (ID SUCCESS-FN ERROR-FN), calls exactly one callback and

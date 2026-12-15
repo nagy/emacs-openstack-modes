@@ -498,8 +498,13 @@ state.")
 
 (defvar-local openstack--refresh-requested nil
   "Non-nil when a refresh was requested while one was already running.
-The request is served as soon as the running fetch completes, so
-a manual refresh is never silently swallowed.")
+The value is `:force' for a fresh refresh and `:cached' for an
+ordinary request.  The request is served as soon as the running
+fetch completes, so a manual refresh is never silently swallowed.")
+
+(defvar openstack--refresh-force nil
+  "Non-nil while a refresh must bypass the show cache.
+Bound dynamically by `openstack--refresh' around the fetcher.")
 
 (defvar-local openstack--last-data nil
   "Data rendered into the current buffer by the last refresh.")
@@ -1425,18 +1430,19 @@ bound of `openstack-refresh-interval'."
                  (openstack-resource-cancel handle)))
              openstack-list--child-answers)))
 
-(defun openstack--refresh ()
+(defun openstack--refresh (&optional force)
   "Fetch fresh data for the current buffer and render it.
 Runs `openstack-fetch-function' with the resource ID and the two
 callbacks that finish the refresh; the fetch may complete later
 and must then call exactly one of them.  Collection buffers (see
 `openstack-collection') refresh without an ID: their fetcher
 receives nil.  Nothing happens when neither an ID nor the
- collection flag is set.  A refresh requested while a fetch is
-already in flight is remembered and served when that fetch
-completes.  A fetcher that signals counts as a failed fetch;
-when the fetcher returns a handle, it is remembered so
-`openstack--kill-pending' can cancel it."
+collection flag is set.  With FORCE, bypass the show cache and
+ask the client.  A refresh requested while a fetch is already in
+flight is remembered and served when that fetch completes.  A
+fetcher that signals counts as a failed fetch; when the fetcher
+returns a handle, it is remembered so `openstack--kill-pending'
+can cancel it."
   (when openstack-collection
     ;; A refresh reads the cloud again, so the child rows of an
     ;; expanded row go as well.  Remember an expanded table so an
@@ -1455,7 +1461,10 @@ when the fetcher returns a handle, it is remembered so
    ((and (null openstack--id) (not openstack-collection)) nil)
    (openstack--pending
     ;; A manual refresh during a running fetch must not be lost.
-    (setq openstack--refresh-requested t))
+    (setq openstack--refresh-requested
+          (if (or force (eq openstack--refresh-requested :force))
+              :force
+            :cached)))
    (t
     (let* ((buf (current-buffer))
            (id openstack--id)
@@ -1464,24 +1473,26 @@ when the fetcher returns a handle, it is remembered so
       (setq openstack--pending t
             openstack--fetch-marker marker)
       (let ((handle
-             (condition-case thrown
-                 (funcall openstack-fetch-function
-                          id
-                          (lambda (data)
-                            ;; Settled before done: `openstack--refresh-done'
-                            ;; clears `openstack--pending', and the setq below
-                            ;; must not resurrect it.
-                            (setq settled t)
-                            (openstack--refresh-done buf marker id data nil))
-                          (lambda (err)
-                            (setq settled t)
-                            (openstack--refresh-done buf marker id nil err)))
-               (error
-                ;; A fetcher that signals must not freeze the buffer.
-                (setq settled t)
-                (openstack--refresh-done buf marker id nil thrown)
-                nil))))
-        (setq openstack--pending (and (not settled) (or handle t))))))))
+             (let ((openstack--refresh-force force))
+               (condition-case thrown
+                   (funcall openstack-fetch-function
+                            id
+                            (lambda (data)
+                              ;; Settled before done: `openstack--refresh-done'
+                              ;; clears `openstack--pending', and the setq below
+                              ;; must not resurrect it.
+                              (setq settled t)
+                              (openstack--refresh-done buf marker id data nil))
+                            (lambda (err)
+                              (setq settled t)
+                              (openstack--refresh-done buf marker id nil err)))
+                 (error
+                  ;; A fetcher that signals must not freeze the buffer.
+                  (setq settled t)
+                  (openstack--refresh-done buf marker id nil thrown)
+                  nil)))))
+        (when (eq openstack--fetch-marker marker)
+          (setq openstack--pending (and (not settled) (or handle t)))))))))
 
 ;;; JSON view
 
@@ -1775,8 +1786,9 @@ ran."
               (set-buffer-modified-p nil)
               (openstack-json--redraw buf)))))
         (when openstack--refresh-requested
-          (setq openstack--refresh-requested nil)
-          (openstack--refresh))))))
+          (let ((force (eq openstack--refresh-requested :force)))
+            (setq openstack--refresh-requested nil)
+            (openstack--refresh force)))))))
 
 (defun openstack--buffer-stale-p (&optional _noconfirm)
   "Return non-nil when the resource display is due for a refresh.
@@ -1804,7 +1816,8 @@ the fetcher's request running."
     (openstack-resource-cancel openstack--pending))
   (openstack-list--cancel-children)
   (setq openstack--pending nil
-        openstack--fetch-marker nil))
+        openstack--fetch-marker nil
+        openstack--refresh-requested nil))
 (put 'openstack--kill-pending 'permanent-local-hook t)
 
 ;;;###autoload
@@ -1818,10 +1831,11 @@ renderer (see `openstack-server-display').  The parent ID of
 resource that the client shows through its parent fetches at
 once.  The content is fetched with `openstack-fetch-function' and
 rendered with
-`openstack-render-function'; the fetch may complete later, in which
-case the buffer fills in asynchronously.  This function selects no
-window, so a caller can read the buffer or show it itself; the
-command `openstack-display' pops it."
+`openstack-render-function'.  Opening reads the show cache
+synchronously: a fresh entry renders at once, and a missing or
+stale one waits for the fetch and renders once.  This function
+selects no window, so a caller can read the buffer or show it
+itself; the command `openstack-display' pops it."
   (let ((buf (get-buffer-create (openstack--buffer-name-for-id id)))
         (origin (current-buffer))
         (parent openstack--display-parent))
@@ -1992,15 +2006,24 @@ the collection buffer that a climb opens."
 (defun openstack-show-fetch (type id success-fn error-fn &optional parent-id)
   "Fetch the details of resource TYPE with ID for a display buffer.
 TYPE names a key of `openstack-resource-definitions', e.g.
-`server' or `volume'.  Run `RESOURCE show' through
-`openstack-resource-show-async' and call SUCCESS-FN with the
-parsed JSON, or ERROR-FN with an `openstack-cli-error' condition.
-PARENT-ID fills the `:parent' slot of the `:show-arguments'
-template of the definition.  Return the transport request handle,
-so the display machinery can cancel the fetch.  Derived resource
-modes wrap this with their own type as their
-`openstack-fetch-function'."
-  (openstack-resource-show-async type id success-fn error-fn parent-id))
+`server' or `volume'.  On an ordinary open, read the show cache
+with `openstack-resource-show-cached', which completes
+synchronously and renders once.  With `openstack--refresh-force',
+fetch with `openstack-resource-show-async' and update the cache
+when the answer arrives.  Call SUCCESS-FN with the parsed JSON,
+or ERROR-FN with an `openstack-cli-error' condition.  PARENT-ID
+fills the `:parent' slot of the `:show-arguments' template of the
+definition.  Return the transport request handle of a forced
+fetch, so the display machinery can cancel it, and nil when the
+answer came from the cache.  Derived resource modes wrap this
+with their own type as their `openstack-fetch-function'."
+  (if openstack--refresh-force
+      (openstack-resource-show-async type id success-fn error-fn parent-id)
+    (condition-case err
+        (funcall success-fn
+                 (openstack-resource-show-cached type id nil parent-id))
+      (error (funcall error-fn err)))
+    nil))
 
 (defvar-local openstack-value-formatters nil
   "Alist of field name to formatter function for the show renderer.
@@ -2642,9 +2665,10 @@ resource with the buffer-local `openstack-show-command';
 (defun openstack--revert-buffer (&rest _args)
   "Re-fetch and re-render the current OpenStack resource.
 Ignoring ARGS, as required by `revert-buffer-function'.  The
-refresh is asynchronous: this function returns immediately and
-the buffer updates when `openstack-fetch-function' delivers data."
-  (openstack--refresh))
+refresh bypasses the show cache and is asynchronous: this function
+returns immediately and the buffer updates when
+`openstack-fetch-function' delivers data."
+  (openstack--refresh t))
 
 
 ;;; Collection buffers
@@ -4017,6 +4041,8 @@ PROPERTIES is a plist with these keys:
                  client command that takes both, as
                  `loadbalancer member show POOL MEMBER' does,
                  keeps its order (default `(:id)')
+  :stable-fields  show fields that are immutable in the API; the
+                 cache keeps them after the TTL
   :value-formatters  alist of show field name to formatter function
   :parent        parent spec plist: :type names the resource type
                  that owns TYPE, :field the show field or fields
@@ -4049,6 +4075,8 @@ the Org links and the xref backend learn about the new type."
                                  properties :list-prefix-arguments))
          (show-arguments (openstack-define-resource--value
                           properties :show-arguments '(:id)))
+         (stable-fields (openstack-define-resource--value
+                         properties :stable-fields))
          (value-formatters (openstack-define-resource--value
                             properties :value-formatters))
          (reference-resolver (openstack-define-resource--value
@@ -4122,9 +4150,10 @@ column.  This is the value of `openstack-render-function' in `%s'."
        (defun ,display (id)
          ,(openstack-define-resource--doc "Display the OpenStack %s with ID in a dedicated buffer.
 The buffer is named by `%s' and put into `%s', which fetches the
-%s with `openstack %s show' and renders its fields.  The fetch is
-asynchronous: the buffer fills in when the client delivers data,
-and keeps itself up to date afterwards."
+%s with `openstack %s show' and renders its fields.  Opening reads
+the cache synchronously and fetches once when it is stale or
+missing; later refreshes run asynchronously and keep the buffer
+up to date."
                   type buffer-name mode type cli)
          (interactive (list (openstack-read-id
                              ,type
@@ -4276,6 +4305,7 @@ name, no scope and no arguments of its own."
               :list-arguments-variable ',list-arguments-var
               :list-prefix-arguments ',list-prefix-arguments
               :show-arguments ',show-arguments
+              :stable-fields ',stable-fields
               :value-formatters ',value-formatters
               :reference-resolver ',reference-resolver
               :parent ',parent
