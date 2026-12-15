@@ -3451,18 +3451,25 @@ declared and extra columns of every expanded child type."
 
 (defun openstack-list--column-specs (fields known-rows)
   "Return the `list-mode-columns' specification for FIELDS and KNOWN-ROWS.
-One non-numeric column takes the remaining window width, so a
-numeric last column keeps its right alignment close to its value."
+The Description column takes the remaining window width when it is
+present; otherwise one non-numeric column does, so a numeric last
+column keeps its right alignment close to its value."
   (let* ((numeric (mapcar (lambda (field)
                             (openstack-list--numeric-column-p
                              known-rows field))
                           fields))
+         (pairs (cl-mapcar #'cons fields numeric))
          (stretch
-          (cl-position-if
-           (lambda (pair)
-             (and (not (cdr pair))
-                  (not (string-equal-ignore-case (car pair) "id"))))
-           (cl-mapcar #'cons fields numeric))))
+          (or (cl-position-if
+               (lambda (pair)
+                 (and (not (cdr pair))
+                      (string-equal-ignore-case (car pair) "description")))
+               pairs)
+              (cl-position-if
+               (lambda (pair)
+                 (and (not (cdr pair))
+                      (not (string-equal-ignore-case (car pair) "id"))))
+               pairs))))
     (when (null stretch)
       (setq stretch (if fields 0 nil)))
     (vconcat

@@ -633,6 +633,17 @@ stays in the thousands, the scan reaches millions."
     (should (>= (nth 1 (aref specs 1))
                 openstack-list-min-column-width))))
 
+(ert-deftest openstack-list-description-column-stretches ()
+  "The Description column takes the remaining width when present."
+  (let* ((fields '("ID" "Name" "Enabled" "Domain ID" "Description"))
+         (rows (openstack-list-test--rows
+                '(("ID" . "id-1") ("Name" . "demo")
+                  ("Enabled" . "true") ("Domain ID" . "default")
+                  ("Description" . "Demo project"))))
+         (specs (openstack-list--column-specs fields rows)))
+    (should (> (nth 1 (aref specs 1)) 0))
+    (should (zerop (nth 1 (aref specs 4))))))
+
 ;;; Status display
 
 (ert-deftest openstack-list-error-goes-to-mode-line ()
