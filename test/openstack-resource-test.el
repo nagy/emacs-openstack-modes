@@ -766,11 +766,13 @@ command does, answers too."
         (id (plist-get fixture :show-id)))
     (with-temp-buffer
       (funcall mode)
-      (should (equal (openstack-dashboard-url id)
-                     (format "https://horizon.example.org/%s/%s%s"
-                             (plist-get definition :id-prefix)
-                             id
-                             (or (plist-get definition :url-suffix) "")))))))
+      (if (plist-get definition :id-prefix)
+          (should (equal (openstack-dashboard-url id)
+                         (format "https://horizon.example.org/%s/%s%s"
+                                 (plist-get definition :id-prefix)
+                                 id
+                                 (or (plist-get definition :url-suffix) ""))))
+        (should-error (openstack-dashboard-url id) :type 'user-error)))))
 
 (openstack-resource-test--def-type-tests fetch-calls-async-request
   (let ((fetch (openstack-resource-test--name type "openstack-%s--fetch"))

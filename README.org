@@ -19,7 +19,7 @@ New here? Start with [[*Quick start][Quick start]].
 - Follow references between resources, climb to a parent, and walk between siblings.
 - Fold sections in a show buffer, inspect or export the raw JSON, and bookmark views.
 - Track status changes with faces, change highlighting, polling, and optional notifications.
-- Use the optional =openstack-links= and =openstack-evil= integrations.
+- Use the optional =openstack-links=, =openstack-buffer-url=, and =openstack-evil= integrations.
 
 * Requirements
 
@@ -29,6 +29,7 @@ New here? Start with [[*Quick start][Quick start]].
 - =python-openstackclient= for access to a real cloud.
 - Standard OpenStack credentials, usually from an OpenRC file or environment variables.
 - [[https://github.com/emacs-evil/evil][Evil]] 1.14 or newer only when the optional Evil integration is wanted.
+- [[https://github.com/nagy/emacs-buffer-url][buffer-url]] only when the optional buffer-URL integration is wanted.
 
 The cloud-free demo needs neither =python-openstackclient= nor OpenStack credentials.
 The Nix package supplies the OpenStack client and rewrites =openstack-program= to its store path.
@@ -70,7 +71,7 @@ nix build
 
 =(require 'openstack)= loads the data layer, the base modes and their ID prompts, the console view, and every resource type.
 =openstack-mode= remains a valid feature for loading only the base mode and the data layer, without resource types.
-The optional layers keep their own libraries: =openstack-links= and =openstack-evil=.
+The optional layers keep their own libraries: =openstack-links=, =openstack-buffer-url=, and =openstack-evil=.
 =M-x openstack-mode= puts the current buffer into the base mode.
 
 * Quick start
@@ -113,6 +114,7 @@ openstack server list
 #+end_src
 
 Then load =openstack= and set the dashboard URL.
+Without =openstack-web-base-url=, dashboard links are unavailable and =openstack-open-web= signals a =user-error=.
 Set =openstack-program= as well when the client is not on =PATH= and the package did not supply its store path:
 
 #+begin_src elisp
@@ -345,6 +347,7 @@ Open it through the pool's =healthmonitor_id= field.
 
 =openstack-server-mode= is the reference resource mode.
 It fetches =openstack server show= through the asynchronous CLI layer and inherits the base mode's ID handling, refresh pipeline, sections, and bookmarks.
+Its Horizon path is =project/instances/ID=.
 =openstack-server-fields= controls the first fields and their order; all remaining fields follow alphabetically.
 =openstack-server-buffer-name= sets the buffer-name prefix.
 
@@ -360,6 +363,7 @@ It is not a resource type, so it has no list or ID-prompt entry.
 Each type also has its own buffer-name and list-field defcustoms.
 
 Image =size= and =virtual_size= use =file-size-human-readable=, for example =224M=, while the list column keeps the raw byte count for sorting.
+Their Horizon paths are =project/volumes/ID= and =project/images/ID=.
 
 ** Networks, subnets, ports, and routers
 
@@ -384,7 +388,7 @@ Their Horizon paths are:
 
 A flavor has no parent to climb to.
 =extra_specs= keeps its JSON text, and =RAM=, =Disk=, =Ephemeral=, and =VCPUs= sort numerically.
-Horizon serves flavors in the admin panel and has no page per flavor, so the dashboard link lands on =admin/flavors/ID=.
+Core Horizon has no page per flavor, so the type has no dashboard URL.
 Set =openstack-id-prefix= in a mode hook when a deployment serves another path.
 
 ** Security groups
@@ -410,8 +414,8 @@ A member opened without that parent context, such as from a bare ID prompt, cann
 A health monitor list has no pool filter and lists every monitor, so the pool's =healthmonitor_id= field is the normal way down.
 
 The =vip_network_id=, =vip_subnet_id=, and =vip_port_id= fields of a load balancer and the =listeners=, =pools=, =members=, =loadbalancers=, =default_pool_id=, and =healthmonitor_id= fields of its children open the named resources.
-Horizon nests child pages below the load balancer, a path that the flat =openstack-id-prefix= cannot express, so those modes land on the load-balancer panel.
-Override =openstack-id-prefix= and =openstack-url-suffix= in a mode hook for another deployment.
+Core Horizon has no Octavia panels; the load balancer UI lives in a separate plugin, so these types have no core Horizon URL.
+Override =openstack-id-prefix= and =openstack-url-suffix= in a mode hook for a deployment with that plugin.
 
 ** Projects
 
@@ -424,7 +428,8 @@ The renderer skips false boolean values, so a disabled project shows no =enabled
 ** Domains
 
 A domain is the top-level Identity resource.
-The Horizon path is =identity/domains/ID/detail=.
+Core Horizon has no per-domain detail page, so the type has no dashboard URL.
+Override =openstack-id-prefix= in a mode hook when a deployment serves one.
 A project references its domain through =domain_id=, and a top-level project repeats the same ID in =parent_id=.
 
 ** Object storage
@@ -432,7 +437,7 @@ A project references its domain through =domain_id=, and a top-level project rep
 A Swift container uses its name as its identifier because it has no UUID.
 =openstack-container-display= therefore prompts for a name, and completion reads the =Name= field of =openstack container list=.
 The list adds =--long= through =openstack-container-list-arguments= so it shows byte and object counts.
-The Horizon path is =project/containers/NAME=.
+The Horizon path is =project/containers/container/NAME=.
 
 The S3 API of Swift is a separate interface on the same service.
 Its access key and secret come from =ec2 credentials= of the Identity service, which this package does not display.
@@ -444,8 +449,8 @@ Use =M-x customize-group openstack= for the general settings and the per-service
 | Setting                            | Purpose                                                       |
 |------------------------------------+---------------------------------------------------------------|
 | =openstack-program=                | Path to =python-openstackclient=                              |
-| =openstack-web-base-url=           | Base URL of the Horizon dashboard                             |
-| =openstack-id-prefix=              | Dashboard path segments before the resource ID                |
+| =openstack-web-base-url=           | Base URL of the Horizon dashboard; =nil= disables links       |
+| =openstack-id-prefix=              | Dashboard path segments before the ID; =nil= disables it     |
 | =openstack-url-suffix=             | Dashboard path segments after the resource ID                 |
 | =openstack-buffer-name=            | Prefix of a show-buffer name; the ID is appended              |
 | =openstack-refresh-interval=       | Seconds between automatic refreshes                           |
@@ -518,7 +523,29 @@ The optional =openstack-links= module registers the link type; enable it in your
 #+end_src
 
 The export takes the dashboard path from the mode's =openstack-id-prefix= and =openstack-url-suffix=, so the link code has no second copy of those settings.
+When =openstack-web-base-url= is nil or the type has no core Horizon page, it exports the link text instead of a URL.
 The =M-?= prompt completes cached IDs.
+
+** buffer-url
+
+The optional =openstack-buffer-url= module adds the
+=openstack-buffer-url= provider for
+[[https://github.com/nagy/emacs-buffer-url][buffer-url]].
+It returns the Horizon URL of a single-resource show buffer, and nil
+for list buffers, the JSON view, the console log, resource types
+without a core Horizon page, and buffers without
+=openstack-web-base-url=.
+The provider never switches the Horizon project or region, so a link
+only works when the browser session's active project and region match
+the resource.
+
+Requiring the module registers the provider when =buffer-url= loads;
+the installed autoloads queue the same registration before the module
+loads:
+
+#+begin_src elisp
+(require 'openstack-buffer-url)
+#+end_src
 
 ** Evil bindings
 
@@ -637,6 +664,8 @@ An asynchronous request returns a transport request handle; cancel it with =open
 
 Another package can load =openstack-data= alone and read resources without a buffer, a mode, or a cloud.
 The type string selects the definition, so the client command, list arguments, and dashboard path come from one place.
+=openstack-dashboard-url= builds the URL from =openstack-web-base-url=, the mode's =openstack-id-prefix=, the ID, and =openstack-url-suffix=.
+It signals a =user-error= when the base URL is nil or the type has no core Horizon page.
 
 ** Read resources
 
@@ -789,7 +818,7 @@ A resource shown through its parent names the argument order in its definition, 
 #+begin_src elisp
 (openstack-define-resource "volume"
   :noun "volumes"
-  :id-prefix "volumes"
+  :id-prefix "project/volumes"
   :fields '("name" "status" "size")
   :list-fields '("ID" "Name" "Status"))
 #+end_src
@@ -803,6 +832,7 @@ The optional keys are:
 |--------------------------+-------------------------------------------------------------------|
 | =:cli=                   | Client command when it differs from the type                      |
 | =:title=                 | Mode name and buffer-name label; defaults to the capitalized type |
+| =:id-prefix=             | Leading dashboard path segments; =nil= disables the URL         |
 | =:url-suffix=            | Trailing dashboard path segments                                  |
 | =:list-arguments=        | Extra arguments for =RESOURCE list=                               |
 | =:list-prefix-arguments= | Extra list arguments when the display command gets a prefix       |
@@ -831,7 +861,7 @@ The server definition is the reference implementation:
 #+begin_src elisp
 (openstack-define-resource "server"
   :noun "servers"
-  :id-prefix "compute"
+  :id-prefix "project/instances"
   :fields '("name" "status" "host_status" "vm_state"
             "OS-EXT-AZ:availability_zone" "project_id"
             "flavor" "addresses" "image"
@@ -862,6 +892,7 @@ The JSON view does the same.
 | =openstack-cli.el=       | CLI transport adapter: sync/async access to =openstack-program=                    |
 | =openstack-data.el=      | Data layer: registry, sync and async show/list, console log, cache, and lookups  |
 | =openstack-error.el=     | Package-wide parent condition =openstack-error=                                  |
+| =openstack-buffer-url.el= | Optional =buffer-url= provider for show buffers                                  |
 | =openstack-evil.el=      | Optional Evil bindings for show and list buffers                                 |
 | =openstack-links.el=     | Optional URL, Org, and xref adapters for resource links                          |
 | =openstack-mode.el=      | Display layer: base modes, ID prompts, renderers, console log, and resource macro |

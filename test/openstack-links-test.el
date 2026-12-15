@@ -185,12 +185,12 @@ function, and the stub alone leaves the scheme unregistered."
   (let ((openstack-web-base-url "https://horizon.example.org"))
     (should (equal
              (openstack-org-export "server/srv-1" "web-1" 'html nil)
-             "<a href=\"https://horizon.example.org/compute/srv-1\">web-1</a>"))
+             "<a href=\"https://horizon.example.org/project/instances/srv-1\">web-1</a>"))
     (should (equal
              (openstack-org-export "network/net-1" nil 'latex nil)
              "\\href{https://horizon.example.org/project/networks/net-1/detail}{network/net-1}"))
     (should (equal (openstack-org-export "server/srv-1" "web-1" 'md nil)
-                   "[web-1](https://horizon.example.org/compute/srv-1)"))
+                   "[web-1](https://horizon.example.org/project/instances/srv-1)"))
     (should (equal (openstack-org-export "image/img-1" "ubuntu" 'ascii nil)
                    "ubuntu"))))
 
@@ -202,7 +202,7 @@ reach the exported document as markup."
     (should (equal
              (openstack-org-export "container/a&b"
                                    "x\"><script>alert(1)</script>" 'html nil)
-             (concat "<a href=\"https://horizon.example.org/project/containers/a&amp;b\">"
+             (concat "<a href=\"https://horizon.example.org/project/containers/container/a&amp;b\">"
                      "x&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;</a>")))))
 
 (ert-deftest openstack-links-org-export-escapes-latex-and-markdown ()
@@ -210,17 +210,23 @@ reach the exported document as markup."
   (let ((openstack-web-base-url "https://horizon.example.org"))
     (should (equal
              (openstack-org-export "container/a_b" "50% of x" 'latex nil)
-             "\\href{https://horizon.example.org/project/containers/a\\_b}{50\\% of x}"))
+             "\\href{https://horizon.example.org/project/containers/container/a\\_b}{50\\% of x}"))
     (should (equal (openstack-org-export "server/srv-1" "a]b" 'md nil)
-                   "[a\\]b](https://horizon.example.org/compute/srv-1)"))
+                   "[a\\]b](https://horizon.example.org/project/instances/srv-1)"))
     (should (equal (openstack-org-export "container/a(b)" "web-1" 'md nil)
-                   "[web-1](https://horizon.example.org/project/containers/a\\(b\\))"))))
+                   "[web-1](https://horizon.example.org/project/containers/container/a\\(b\\))"))))
 
 (ert-deftest openstack-links-org-export-keeps-unknown-types-plain ()
-  "An unknown type exports the link text, so a document still builds."
+  "An unknown type or missing Horizon URL exports the link text."
   (should (equal (openstack-org-export "ironic/r-1" "an ironic node" 'html nil)
                  "an ironic node"))
-  (should (equal (openstack-org-export "broken" nil 'html nil) "broken")))
+  (should (equal (openstack-org-export "broken" nil 'html nil) "broken"))
+  (let ((openstack-web-base-url nil))
+    (should (equal (openstack-org-export "server/srv-1" "web-1" 'html nil)
+                   "web-1")))
+  (let ((openstack-web-base-url "https://horizon.example.org"))
+    (should (equal (openstack-org-export "flavor/fl-1" "m1.small" 'html nil)
+                   "m1.small"))))
 
 (ert-deftest openstack-links-org-complete ()
   "Completion prompts for a type and an ID."

@@ -398,7 +398,7 @@ The filter reads every field of a row, not just the shown columns."
                            (lambda (url) (setq opened url))))
                   (openstack-open-web))
                 (should (equal opened
-                               "https://horizon.example.org/compute/id-1"))))
+                               "https://horizon.example.org/project/instances/id-1"))))
           (when (buffer-live-p shown) (kill-buffer shown)))))))
 
 (ert-deftest openstack-list-row-details-keep-the-parent ()
@@ -726,7 +726,8 @@ answer."
 
 (ert-deftest openstack-list-open-web-of-a-region ()
   "An active region opens the dashboard page of every selected row."
-  (let ((opened nil))
+  (let ((opened nil)
+        (openstack-web-base-url "https://horizon.example.org"))
     (openstack-list-test--with-region
         (openstack-list-test--rows '(("ID" . "id-1"))
                                    '(("ID" . "id-2")))
@@ -734,8 +735,8 @@ answer."
                  (lambda (url) (push url opened))))
         (openstack-open-web))
       (should (equal (nreverse opened)
-                     '("https://horizon.example.org/compute/id-1"
-                       "https://horizon.example.org/compute/id-2"))))))
+                     '("https://horizon.example.org/project/instances/id-1"
+                       "https://horizon.example.org/project/instances/id-2"))))))
 
 ;;; Row expansion
 

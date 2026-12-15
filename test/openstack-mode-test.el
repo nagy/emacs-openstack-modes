@@ -444,11 +444,11 @@ so `openstack-copy-id' copies an ID and not `ID][name]]'."
                     "https://horizon.example.org/project/networks/subnets/sub-1/detail")))
     (should (equal '("server" . "srv-1")
                    (openstack--dashboard-object
-                    "https://horizon.example.org/compute/srv-1")))
+                    "https://horizon.example.org/project/instances/srv-1")))
     (should-not (openstack--dashboard-object
-                 "https://horizon.example.org/compute/srv-1/extra"))
+                 "https://horizon.example.org/project/instances/srv-1/extra"))
     (should-not (openstack--dashboard-object
-                 "https://other.example.org/compute/srv-1"))))
+                 "https://other.example.org/project/instances/srv-1"))))
 
 (ert-deftest openstack-mode-pop ()
   "`openstack-pop' returns to the origin buffer."
@@ -488,6 +488,18 @@ adds nothing."
           (openstack-id-prefix (nth 0 case))
           (openstack-url-suffix (nth 1 case)))
       (should (equal (openstack-dashboard-url "abc-123") (nth 3 case))))))
+
+(ert-deftest openstack-mode-dashboard-url-requires-base-and-page ()
+  "A nil base URL or nil prefix signals a `user-error'."
+  (let ((openstack-id-prefix "servers")
+        (openstack-url-suffix ""))
+    (let ((openstack-web-base-url nil))
+      (should-error (openstack-dashboard-url "abc-123") :type 'user-error))
+    (let ((openstack-web-base-url ""))
+      (should-error (openstack-dashboard-url "abc-123") :type 'user-error))
+    (let ((openstack-web-base-url "https://horizon.example.org")
+          (openstack-id-prefix nil))
+      (should-error (openstack-dashboard-url "abc-123") :type 'user-error))))
 
 (ert-deftest openstack-mode-bookmark-record ()
   "`openstack--bookmark-make-record' stores the ID and the mode."
@@ -2508,7 +2520,7 @@ once, so a definition and its generated commands cannot drift."
   (let ((definition (openstack-resource-definition "container")))
     (should (equal (plist-get definition :noun) "containers"))
     (should (equal (plist-get definition :id-prefix)
-                   "project/containers"))
+                   "project/containers/container"))
     (should (equal (plist-get definition :url-suffix) ""))
     (should (equal (plist-get definition :list-arguments) '("--long")))
     (should (equal (plist-get definition :list-fields)
@@ -3149,7 +3161,7 @@ record, and it turns the URLs of the log into links."
     (should (eq openstack-fetch-function
                 #'openstack-resource-console-log-async))
     (should (eq openstack-render-function #'openstack-console--render))
-    (should (equal openstack-id-prefix "compute"))
+    (should (equal openstack-id-prefix "project/instances"))
     (should (eq (key-binding [mouse-1]) #'mouse-set-point))
     (should (bound-and-true-p goto-address-mode))))
 

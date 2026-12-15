@@ -44,7 +44,7 @@ tests do.
   faces. The console log is the only raw-text renderer and opts out with
   `openstack-render-manages-buffer` nil.
 - `openstack.el` is the entry library and the package name. The optional layers
-  (`openstack-links`, `openstack-evil`) stay out of it.
+  (`openstack-links`, `openstack-buffer-url`, `openstack-evil`) stay out of it.
 - A resource type is one `openstack-define-resource` form in
   `openstack-resources.el`. Do not hand-write a mode, a display command, a
   fetcher or a field defcustom that the macro can write. When the macro lacks a
@@ -113,8 +113,6 @@ tests do.
   ID. Decide the identity first (a composite row ID or a buffer-local container
   variable). The answer touches xref, Org links, the bookmark handler and the
   dashboard URLs.
-- Dashboard deep links: the compute, volume and image modes still use one flat
-  path segment.
 - Resource types without a mode: the git-bug tracker holds one ticket per missing
   single-parent type (volume snapshot, volume backup, Swift object). Run
   `git bug bug` to list them.

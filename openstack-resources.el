@@ -40,7 +40,8 @@
 ;; A resource form carries:
 ;;
 ;;   :noun           plural name for the buffer name and the mode line
-;;   :id-prefix      leading dashboard URL segments (default: the type)
+;;   :id-prefix      leading dashboard URL segments (default: the type);
+;;                   nil means core Horizon has no page for the type
 ;;   :url-suffix     trailing dashboard URL segments (default: none)
 ;;   :fields         fields the show mode renders first
 ;;   :stable-fields  show fields that are immutable in the API
@@ -64,9 +65,12 @@
 
 ;;; Servers
 
+;; Core Horizon serves the server detail view at
+;; `project/instances/ID'.
+
 (openstack-define-resource "server"
   :noun "servers"
-  :id-prefix "compute"
+  :id-prefix "project/instances"
   :fields '("name" "status" "host_status" "vm_state"
             "OS-EXT-AZ:availability_zone" "project_id"
             "flavor" "addresses" "image"
@@ -79,9 +83,11 @@
 
 ;;; Volumes
 
+;; Core Horizon serves the volume detail view at `project/volumes/ID'.
+
 (openstack-define-resource "volume"
   :noun "volumes"
-  :id-prefix "volumes"
+  :id-prefix "project/volumes"
   :fields '("name" "status" "size" "volume_type" "bootable"
             "attachments" "availability_zone"
             "created_at" "updated_at")
@@ -96,9 +102,11 @@
 
 ;;; Images
 
+;; Core Horizon serves the image detail view at `project/images/ID'.
+
 (openstack-define-resource "image"
   :noun "images"
-  :id-prefix "images"
+  :id-prefix "project/images"
   :fields '("name" "status" "visibility" "disk_format" "container_format"
             "size" "owner" "tags" "created_at" "updated_at")
   :stable-fields '("id" "created_at" "disk_format" "container_format")
@@ -130,11 +138,11 @@
 
 ;;; Domains
 
-;; A domain is the top-level container of the Identity service.  Its
-;; detail view lives at `identity/domains/ID/detail/'.  A project
-;; names its domain in `domain_id' and a top-level project repeats
-;; the same ID in `parent_id'; the project reference resolver tells
-;; that parent from a nested project's parent ID.
+;; A domain is the top-level container of the Identity service.  Core
+;; Horizon has no per-domain detail page, so the type has no dashboard
+;; URL.  A project names its domain in `domain_id' and a top-level
+;; project repeats the same ID in `parent_id'; the project reference
+;; resolver tells that parent from a nested project's parent ID.
 
 (defun openstack--project-parent-reference-type (field value data)
   "Return the reference type override for project FIELD with VALUE.
@@ -152,8 +160,7 @@ equals `domain_id'; any other parent is the project that
 
 (openstack-define-resource "domain"
   :noun "domains"
-  :id-prefix "identity/domains"
-  :url-suffix "/detail"
+  :id-prefix nil
   :fields '("name" "enabled" "description" "options")
   :stable-fields '("id")
   :list-fields '("ID" "Name" "Enabled" "Description"))
@@ -187,9 +194,12 @@ equals `domain_id'; any other parent is the project that
 ;; access key and secret come from `ec2 credentials' of the Identity
 ;; service, which this package does not display.
 
+;; Core Horizon serves a container at
+;; `project/containers/container/NAME'.
+
 (openstack-define-resource "container"
   :noun "containers"
-  :id-prefix "project/containers"
+  :id-prefix "project/containers/container"
   :fields '("container" "bytes_used" "object_count" "storage_policy"
             "read_acl" "write_acl" "account" "sync_to" "sync_key"
             "properties")
@@ -257,12 +267,11 @@ equals `domain_id'; any other parent is the project that
 
 ;; A flavor belongs to no project: it describes a size that a server
 ;; takes.  Horizon serves flavors in the admin panel only, and that
-;; panel has no page per flavor, so the dashboard link lands on the
-;; panel path.
+;; panel has no page per flavor, so the type has no dashboard URL.
 
 (openstack-define-resource "flavor"
   :noun "flavors"
-  :id-prefix "admin/flavors"
+  :id-prefix nil
   :fields '("name" "vcpus" "ram" "disk" "ephemeral" "swap"
             "is_public" "rxtx_factor" "extra_specs" "description")
   :stable-fields '("id" "vcpus" "ram" "disk" "ephemeral" "swap"
@@ -300,13 +309,15 @@ equals `domain_id'; any other parent is the project that
 ;; A load balancer owns its listeners and its pools.  Both hang
 ;; directly below it, because `openstack loadbalancer pool list'
 ;; filters by load balancer only and takes no `--listener'.
+;;
+;; Core Horizon has no Octavia panels; the load balancer UI lives in a
+;; separate plugin.  None of these types has a core Horizon URL.
 
 (openstack-define-resource "load-balancer"
   :noun "load balancers"
   :title "Load Balancer"
   :cli "loadbalancer"
-  :id-prefix "project/loadbalancers"
-  :url-suffix "/detail"
+  :id-prefix nil
   :fields '("name" "provisioning_status" "operating_status"
             "vip_address" "vip_network_id" "vip_subnet_id"
             "vip_port_id" "listeners" "pools" "provider"
@@ -331,7 +342,7 @@ equals `domain_id'; any other parent is the project that
 (openstack-define-resource "listener"
   :noun "listeners"
   :cli "loadbalancer listener"
-  :id-prefix "project/loadbalancers"
+  :id-prefix nil
   :fields '("name" "provisioning_status" "operating_status"
             "protocol" "protocol_port" "default_pool_id"
             "loadbalancers" "admin_state_up" "connection_limit"
@@ -352,7 +363,7 @@ equals `domain_id'; any other parent is the project that
 (openstack-define-resource "pool"
   :noun "pools"
   :cli "loadbalancer pool"
-  :id-prefix "project/loadbalancers"
+  :id-prefix nil
   :fields '("name" "provisioning_status" "operating_status"
             "lb_algorithm" "protocol" "members" "healthmonitor_id"
             "listeners" "loadbalancers" "session_persistence"
@@ -377,7 +388,7 @@ equals `domain_id'; any other parent is the project that
 (openstack-define-resource "member"
   :noun "members"
   :cli "loadbalancer member"
-  :id-prefix "project/loadbalancers"
+  :id-prefix nil
   :fields '("name" "provisioning_status" "operating_status"
             "address" "protocol_port" "weight" "subnet_id"
             "pools" "monitor_address" "monitor_port" "backup"
@@ -403,7 +414,7 @@ equals `domain_id'; any other parent is the project that
   :noun "health monitors"
   :title "Health Monitor"
   :cli "loadbalancer healthmonitor"
-  :id-prefix "project/loadbalancers"
+  :id-prefix nil
   :fields '("name" "type" "provisioning_status" "operating_status"
             "delay" "timeout" "max_retries" "max_retries_down"
             "expected_codes" "http_method" "url_path"

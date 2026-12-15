@@ -254,10 +254,12 @@ manual \\[revert-buffer] always fetches."
   :type 'boolean
   :group 'openstack)
 
-(defcustom openstack-web-base-url "https://horizon.example.org"
-  "Base URL of the OpenStack dashboard for `openstack-open-web'.
-The resource ID is appended to this URL."
-  :type 'string
+(defcustom openstack-web-base-url nil
+  "Base URL of the OpenStack dashboard for dashboard URLs.
+nil means no Horizon URL is available.  Include the Horizon WEBROOT
+prefix, if the dashboard is served below one.  The resource path is
+appended to this URL."
+  :type '(choice (const :tag "None" nil) string)
   :group 'openstack)
 
 (defcustom openstack-id-prefix "resource"
@@ -645,10 +647,18 @@ and falls back to the error message of the condition."
   "Return the dashboard URL for resource ID.
 ID is a string; the URL is built from
 `openstack-web-base-url', `openstack-id-prefix', ID and
-`openstack-url-suffix'.  The Org link export and the
+`openstack-url-suffix'.  Signal a `user-error' when
+`openstack-web-base-url' or `openstack-id-prefix' is nil, because
+the resource has no Horizon page.  The Org link export and the
 `openstack:' URL handler of `openstack-links.el' call this
 function, so every consumer builds the same URL."
   (declare (side-effect-free t))
+  (unless (and (stringp openstack-web-base-url)
+               (not (string-empty-p openstack-web-base-url))
+               (stringp openstack-id-prefix)
+               (not (string-empty-p
+                     (string-trim openstack-id-prefix "/" "/"))))
+    (user-error "No OpenStack dashboard URL is available for this resource"))
   (format "%s/%s/%s%s"
           (string-trim-right openstack-web-base-url "/")
           (string-trim openstack-id-prefix "/" "/")
@@ -789,14 +799,14 @@ alone and not the Org link syntax after it.  A literal `]' leads
 the character class because that is where a regexp allows one.")
 
 (defun openstack--dashboard-prefix (type)
-  "Return the dashboard path prefix of resource TYPE.
+  "Return the dashboard path prefix of resource TYPE, or nil.
 The value comes from the `:id-prefix' of the definition of TYPE,
-with the slashes trimmed."
+with the slashes trimmed.  A nil `:id-prefix' means TYPE has no
+core Horizon page."
   (declare (side-effect-free t))
-  (string-trim (or (plist-get (openstack-resource-definition type)
-                              :id-prefix)
-                   "")
-               "/" "/"))
+  (when-let* ((prefix (plist-get (openstack-resource-definition type)
+                                 :id-prefix)))
+    (string-trim prefix "/" "/")))
 
 (defun openstack--dashboard-suffix (type)
   "Return the dashboard path suffix of resource TYPE.
@@ -829,36 +839,40 @@ Read the record only: no client call.  The longest `:id-prefix' of
 the network itself.  Return nil for a URL outside
 `openstack-web-base-url' and for a path that two types share."
   (declare (side-effect-free t))
-  (let ((base (string-trim-right openstack-web-base-url "/")))
-    (when (and (stringp url)
-               (string-prefix-p (concat base "/") url))
-      (let* ((path (string-trim-left (substring url (length base)) "/"))
-             (best nil)
-             (best-length -1)
-             (ambiguous nil))
-        (dolist (type (mapcar #'car openstack-resource-types))
-          (let* ((prefix (openstack--dashboard-prefix type))
-                 (head (if (string-empty-p prefix) "" (concat prefix "/")))
-                 (rest (and (string-prefix-p head path)
-                            (substring path (length head))))
-                 (suffix (openstack--dashboard-suffix type)))
-            (when (and rest
-                       (not (string-empty-p rest))
-                       (string-suffix-p suffix rest)
-                       (not (string-search
-                             "/" (substring rest 0 (- (length rest)
-                                                      (length suffix))))))
-              (cond ((> (length head) best-length)
-                     (setq best (cons type rest)
-                           best-length (length head)
-                           ambiguous nil))
-                    ((= (length head) best-length)
-                     (setq ambiguous t))))))
-        (when (and best (not ambiguous))
-          (let ((id (cdr best))
-                (suffix (openstack--dashboard-suffix (car best))))
-            (cons (car best)
-                  (substring id 0 (- (length id) (length suffix))))))))))
+  (when (and (stringp openstack-web-base-url)
+             (not (string-empty-p openstack-web-base-url)))
+    (let ((base (string-trim-right openstack-web-base-url "/")))
+      (when (and (stringp url)
+                 (string-prefix-p (concat base "/") url))
+        (let* ((path (string-trim-left (substring url (length base)) "/"))
+               (best nil)
+               (best-length -1)
+               (ambiguous nil))
+          (dolist (type (mapcar #'car openstack-resource-types))
+            (when-let* ((prefix (openstack--dashboard-prefix type)))
+              (let* ((head (if (string-empty-p prefix) ""
+                             (concat prefix "/")))
+                     (rest (and (string-prefix-p head path)
+                                (substring path (length head))))
+                     (suffix (openstack--dashboard-suffix type)))
+                (when (and rest
+                           (not (string-empty-p rest))
+                           (string-suffix-p suffix rest)
+                           (not (string-search
+                                 "/" (substring rest 0 (- (length rest)
+                                                          (length suffix))))))
+                  (cond ((> (length head) best-length)
+                         (setq best (cons type rest)
+                               best-length (length head)
+                               ambiguous nil))
+                        ((= (length head) best-length)
+                         (setq ambiguous t)))))))
+          (when (and best (not ambiguous))
+            (let ((id (cdr best))
+                  (suffix (openstack--dashboard-suffix (car best))))
+              (cons (car best)
+                    (substring id 0 (- (length id)
+                                       (length suffix)))))))))))
 
 (defun openstack--link-object (url)
   "Return the (TYPE . ID) pair that the `openstack:' URL URL names.
@@ -4021,7 +4035,7 @@ buffer.  The client prints the log as plain text, and
   (setq-local openstack-render-manages-buffer nil)
   (setq-local openstack-fetch-function #'openstack-resource-console-log-async)
   (setq-local openstack-render-function #'openstack-console--render)
-  (setq-local openstack-id-prefix "compute")
+  (setq-local openstack-id-prefix "project/instances")
   (setq-local openstack-url-suffix "")
   (goto-address-mode 1))
 
@@ -4041,9 +4055,11 @@ buffer.  The client prints the log as plain text, and
   "Return the value of a property of PROPERTIES, the macro argument plist.
 Read the form stored under KEY, and return DEFAULT when
 PROPERTIES holds no KEY.  Evaluate the form, so a quoted list in the
-macro call arrives here as a list."
-  (let ((form (plist-get properties key)))
-    (if (null form) default (eval form t))))
+macro call arrives here as a list.  An explicit nil is a value, not an
+absent key."
+  (if (plist-member properties key)
+      (eval (plist-get properties key) t)
+    default))
 
 (defun openstack-define-resource--fill (text)
   "Return TEXT with its lines wrapped to fit a docstring.
@@ -4079,7 +4095,8 @@ PROPERTIES is a plist with these keys:
   :cli           client resource command, default TYPE; a command of
                  two words, such as \"security group\", runs as two
                  arguments
-  :id-prefix     leading dashboard URL segments, default :cli
+  :id-prefix     leading dashboard URL segments, default :cli;
+                 nil means the type has no core Horizon page
   :url-suffix    trailing dashboard URL segments, default \"\"
   :fields        fields rendered first by the show mode
   :list-fields   columns shown first by the list mode
@@ -4135,6 +4152,10 @@ the Org links and the xref backend learn about the new type."
          (parent (openstack-define-resource--value properties :parent))
          (title (openstack-define-resource--value properties :title
                                                    (capitalize type)))
+         (url-sentence (if id-prefix
+                           (format "The dashboard URL uses the `%s' prefix."
+                                   id-prefix)
+                         "The resource has no core Horizon page."))
          (plural (capitalize noun))
          (base (format "openstack-%s" type))
          (buffer-name (intern (format "%s-buffer-name" base)))
@@ -4222,10 +4243,10 @@ Derives from `openstack-mode', inheriting the ID handling, the
 refresh pipeline and bookmark support.  Fetching and rendering are
 set buffer-locally to the %s-specific fetcher and renderer; they
 can be overridden globally like any other `openstack-mode' buffer.
-The dashboard URL uses the `%s' prefix.  The mode is not a
-command: `%s' enters it in the buffer it names, because entering
-it anywhere else would only make that buffer read-only."
-                  type type id-prefix display)
+%s  The mode is not a command: `%s' enters it in the buffer it
+names, because entering it anywhere else would only make that buffer
+read-only."
+                  type type url-sentence display)
          :interactive nil
          (setq-local openstack-fetch-function #',fetch)
          (setq-local openstack-render-function #',render)
