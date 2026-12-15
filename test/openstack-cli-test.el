@@ -66,27 +66,20 @@ and BODY runs with that binding in place."
     (should (null (openstack-cli-request '("server" "delete" "abc"))))))
 
 (ert-deftest openstack-cli-request-nonzero-exit-signals ()
-  "A non-zero exit signals `openstack-cli-error' with stderr."
-  (openstack-cli-test--with-mock-run 1 "auth failed"
-    (should-error (openstack-cli-request '("server" "list"))
-                  :type 'openstack-cli-error)))
+  "A non-zero exit signals `openstack-cli-error' with exit code and stderr."
+  (openstack-cli-test--with-mock-run 2 "bad cmd"
+    (let ((data (cdr (should-error
+                      (openstack-cli-request '("bogus" "cmd"))
+                      :type 'openstack-cli-error))))
+      (should (equal (plist-get data :exit-code) 2))
+      (should (equal (plist-get data :stderr) "bad cmd"))
+      (should (equal (plist-get data :args) '("bogus" "cmd"))))))
 
 (ert-deftest openstack-cli-request-invalid-json-signals ()
   "Unparseable output signals `openstack-cli-error'."
   (openstack-cli-test--with-mock-run 0 "not json"
     (should-error (openstack-cli-request '("server" "show" "abc"))
                   :type 'openstack-cli-error)))
-
-(ert-deftest openstack-cli-request-error-data ()
-  "The error condition carries :exit-code and :stderr data."
-  (openstack-cli-test--with-mock-run 2 "bad cmd"
-    (condition-case err
-        (openstack-cli-request '("bogus" "cmd"))
-      (openstack-cli-error
-       (let ((data (cdr err)))
-         (should (equal (plist-get data :exit-code) 2))
-         (should (equal (plist-get data :stderr) "bad cmd"))
-         (should (equal (plist-get data :args) '("bogus" "cmd"))))))))
 
 (ert-deftest openstack-cli-request-check-args ()
   "Empty or non-string ARGS signal `user-error'."
@@ -122,15 +115,14 @@ code reported stdout as the error's `:stderr'."
    "echo '{\"id\": \"abc\"}'\necho \"real error text\" >&2\nexit 1\n"
    (lambda (program)
      (let ((openstack-program program))
-       (condition-case err
-           (openstack-cli-request '("server" "show" "abc"))
-         (openstack-cli-error
-          (let ((data (cdr err)))
-            (should (equal (plist-get data :exit-code) 1))
-            (should (equal (plist-get data :stderr)
-                           "real error text\n"))
-            (should (equal (plist-get data :args)
-                           '("server" "show" "abc"))))))))))
+       (let ((data (cdr (should-error
+                         (openstack-cli-request '("server" "show" "abc"))
+                         :type 'openstack-cli-error))))
+         (should (equal (plist-get data :exit-code) 1))
+         (should (equal (plist-get data :stderr)
+                        "real error text\n"))
+         (should (equal (plist-get data :args)
+                        '("server" "show" "abc"))))))))
 
 (ert-deftest openstack-cli-request-waits-for-stderr-pump ()
   "The sync call drains the stderr pump before it reads its buffer.
@@ -195,14 +187,11 @@ callers catching the general error also catch the timeout."
    (lambda (program)
      (let ((openstack-program program)
            (openstack-cli-timeout 0.5))
-       (condition-case err
-           (openstack-cli-request '("server" "list"))
-         (openstack-cli-timeout
-          (let ((data (cdr err)))
-            (should (= (plist-get data :timeout) 0.5))
-            (should (equal (plist-get data :args) '("server" "list")))))
-         (openstack-cli-error
-          (ert-fail "timeout signaled the wrong error subtype")))))))
+       (let ((data (cdr (should-error
+                         (openstack-cli-request '("server" "list"))
+                         :type 'openstack-cli-timeout))))
+         (should (= (plist-get data :timeout) 0.5))
+         (should (equal (plist-get data :args) '("server" "list"))))))))
 
 (ert-deftest openstack-cli-request-timeout-slow-but-fitting-ok ()
   "A client finishing before the deadline still returns its output."

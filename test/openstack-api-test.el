@@ -180,30 +180,27 @@ Wait for the request to settle, then return the two results."
 
 ;;; Parsing
 
-(ert-deftest openstack-api-split-response ()
-  "A wire response splits into header block and body.
+(ert-deftest openstack-api-response-parsing ()
+  "Responses split into header block and body, with status and headers.
 The CRLF endings of a real connection and the LF endings of the
-url response buffer both split."
-  (should (equal (openstack-api--split-response
-                  "HTTP/1.1 200 OK\r\nA: b\r\n\r\nbody")
-                 (cons "HTTP/1.1 200 OK\r\nA: b" "body")))
-  (should (equal (openstack-api--split-response "HTTP/1.1 200 OK\nA: b\n\nbody")
-                 (cons "HTTP/1.1 200 OK\nA: b" "body"))))
-
-(ert-deftest openstack-api-parse-status ()
-  "The status line yields the numeric status code."
-  (should (= (openstack-api--parse-status "HTTP/1.1 404 Not Found") 404))
-  (should (= (openstack-api--parse-status "HTTP/2 204 No Content") 204)))
-
-(ert-deftest openstack-api-parse-status-malformed ()
-  "A header block without a status line yields nil."
-  (should (null (openstack-api--parse-status "garbage"))))
-
-(ert-deftest openstack-api-parse-headers ()
-  "Header names come back lower-case and trimmed."
-  (should (equal (openstack-api--parse-headers
-                  "HTTP/1.1 200 OK\nX-Subject-Token: tok-9\nRetry-After: 3\n")
-                 '(("x-subject-token" . "tok-9") ("retry-after" . "3")))))
+url response buffer both split; a missing status line yields nil."
+  (ert-info ("CRLF split")
+    (should (equal (openstack-api--split-response
+                    "HTTP/1.1 200 OK\r\nA: b\r\n\r\nbody")
+                   (cons "HTTP/1.1 200 OK\r\nA: b" "body"))))
+  (ert-info ("LF split")
+    (should (equal (openstack-api--split-response
+                    "HTTP/1.1 200 OK\nA: b\n\nbody")
+                   (cons "HTTP/1.1 200 OK\nA: b" "body"))))
+  (ert-info ("Status line")
+    (should (= (openstack-api--parse-status "HTTP/1.1 404 Not Found") 404))
+    (should (= (openstack-api--parse-status "HTTP/2 204 No Content") 204)))
+  (ert-info ("Malformed status line")
+    (should (null (openstack-api--parse-status "garbage"))))
+  (ert-info ("Header names")
+    (should (equal (openstack-api--parse-headers
+                    "HTTP/1.1 200 OK\nX-Subject-Token: tok-9\nRetry-After: 3\n")
+                   '(("x-subject-token" . "tok-9") ("retry-after" . "3"))))))
 
 (ert-deftest openstack-api-response-header-ignores-case ()
   "The header lookup finds a name written in another case."

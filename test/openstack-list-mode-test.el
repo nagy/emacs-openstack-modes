@@ -112,7 +112,8 @@ The columns come from `openstack-list-test--fields'."
     (should (null (list-mode-sort-key)))))
 
 (ert-deftest openstack-list-mode-keymap ()
-  "RET, `mouse-2', `o', `c', `J', `w', `%' and `W' act on the table."
+  "RET, `mouse-2', `o', `c', `J', `w', `%' and `W' act on the table.
+The map also inherits the row commands of `list-mode'."
   (dolist (binding (list (cons (kbd "RET") #'openstack-display-at-point)
                          (cons (kbd "o") #'openstack-open-other-window)
                          (cons [mouse-2] #'openstack-mouse-display-at-point)
@@ -121,20 +122,13 @@ The columns come from `openstack-list-test--fields'."
                          (cons (kbd "w") #'openstack-open-web)
                          (cons (kbd "%") #'openstack-list-narrow)
                          (cons (kbd "W") #'openstack-list-widen)
-                         (cons (kbd "TAB") #'openstack-list-toggle-expansion)))
+                         (cons (kbd "TAB") #'openstack-list-toggle-expansion)
+                         (cons (kbd "{") #'list-mode-narrow-column)
+                         (cons (kbd "}") #'list-mode-widen-column)))
     (should (eq (lookup-key openstack-list-mode-map (car binding))
                 (cdr binding))))
   (should (eq (lookup-key openstack-list-mode-map (kbd "S"))
               #'list-mode-sort)))
-
-(ert-deftest openstack-list-mode-map-inherits-list-mode ()
-  "The collection mode inherits the row commands of `list-mode'."
-  (with-temp-buffer
-    (openstack-list-mode)
-    (should (eq (lookup-key openstack-list-mode-map (kbd "{"))
-                #'list-mode-narrow-column))
-    (should (eq (lookup-key openstack-list-mode-map (kbd "}"))
-                #'list-mode-widen-column))))
 
 ;;; Bookmarks
 
@@ -189,43 +183,31 @@ The columns come from `openstack-list-test--fields'."
       (kill-buffer buffer)))
 
 (ert-deftest openstack-list-bookmark-jump-restores-live-sort ()
-  "A jump restores the sort of an initialized table."
-  (let ((buffer (generate-new-buffer " *openstack-list-bookmark-live*")))
-    (unwind-protect
-        (cl-letf (((symbol-function 'openstack-server-list-display)
-                   (lambda (&rest _arguments) buffer)))
-          (with-current-buffer buffer
-            (openstack-server-list-mode)
-            (setq-local list-mode-columns [("Name" 6 t)])
-            (list-mode-init))
-          (openstack-list-bookmark-jump
-           `(("Servers")
-             (openstack-list-type . "server")
-             (openstack-list-sort-key . ("Name" . t))
-             (handler . openstack-list-bookmark-jump)))
-          (with-current-buffer buffer
-            (should (equal (list-mode-sort-key) '("Name" . t)))))
-      (kill-buffer buffer))))
-
-(ert-deftest openstack-list-bookmark-jump-clears-live-sort ()
-  "A bookmark without a sort restores the original order."
-  (let ((buffer (generate-new-buffer " *openstack-list-bookmark-live*")))
-    (unwind-protect
-        (cl-letf (((symbol-function 'openstack-server-list-display)
-                   (lambda (&rest _arguments) buffer)))
-          (with-current-buffer buffer
-            (openstack-server-list-mode)
-            (setq-local list-mode-columns [("Name" 6 t)])
-            (list-mode-init)
-            (list-mode-set-sort "Name" t))
-          (openstack-list-bookmark-jump
-           `(("Servers")
-             (openstack-list-type . "server")
-             (openstack-list-sort-key)
-             (handler . openstack-list-bookmark-jump)))
-          (with-current-buffer buffer
-            (should-not (list-mode-sort-key))))
-      (kill-buffer buffer))))
+  "A jump restores or clears the sort of an initialized table."
+  (dolist (case '((nil ("Name" . t) ("Name" . t))
+                  (t nil nil)))
+    (let ((initial (nth 0 case))
+          (recorded (nth 1 case))
+          (expected (nth 2 case)))
+      (ert-info ((format "initial=%S recorded=%S" initial recorded))
+        (let ((buffer (generate-new-buffer " *openstack-list-bookmark-live*")))
+          (unwind-protect
+              (cl-letf (((symbol-function 'openstack-server-list-display)
+                         (lambda (&rest _arguments) buffer)))
+                (with-current-buffer buffer
+                  (openstack-server-list-mode)
+                  (setq-local list-mode-columns [("Name" 6 t)])
+                  (list-mode-init)
+                  (when initial
+                    (list-mode-set-sort "Name" t)))
+                (openstack-list-bookmark-jump
+                 `(("Servers")
+                   (openstack-list-type . "server")
+                   (openstack-list-sort-key . ,recorded)
+                   (handler . openstack-list-bookmark-jump)))
+                (with-current-buffer buffer
+                  (should (equal (list-mode-sort-key) expected))))
+            (kill-buffer buffer)))))))
 
 (ert-deftest openstack-list-bookmark-jump-unknown-type ()
   "A bookmark of an unregistered type signals a `user-error'."
@@ -356,7 +338,16 @@ The filter reads every field of a row, not just the shown columns."
     (should (null (get-text-property (line-end-position) 'mouse-face)))
     (forward-line 1)
     (should (equal (get-text-property (point) 'help-echo)
-                   "Open web-2 (id-2)"))))
+                   "Open web-2 (id-2)"))
+    ;; The row ID property covers every cell of the row.
+    (goto-char (point-min))
+    (search-forward "web-1")
+    (should (equal (get-text-property (match-beginning 0) 'openstack-id)
+                   "id-1"))
+    (search-forward "id-2")
+    (should (equal (get-text-property (match-beginning 0) 'openstack-id)
+                   "id-2"))
+    (should (equal (thing-at-point 'openstack-id t) "id-2"))))
 
 (ert-deftest openstack-list-row-answers-details ()
   "A collection row shares the detail map of its show buffer."

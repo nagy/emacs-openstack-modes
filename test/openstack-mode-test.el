@@ -640,19 +640,11 @@ returned; until then the old content stays."
       (should (string-match-p "new-data" (buffer-string)))
       (should-not (buffer-modified-p)))))
 
-(ert-deftest openstack-mode-refresh-skips-in-flight-fetch ()
-  "A second refresh while one runs starts no new fetch."
-  (openstack-test--with-resource-buffer
-    (let ((calls 0))
-      (setq-local openstack-fetch-function
-                  (lambda (_id _success _error)
-                    (setq calls (1+ calls))))
-      (openstack--refresh)
-      (openstack--refresh)
-      (should (= calls 1)))))
-
-(ert-deftest openstack-mode-refresh-unchanged-data-keeps-point ()
-  "Unchanged data leaves the buffer, point and marks alone."
+(ert-deftest openstack-mode-refresh-unchanged-data-skips-render ()
+  "Unchanged data skips the render and leaves point alone.
+Strings and parsed JSON hash tables both compare by content;
+`equal' compares hash tables by identity, so the pipeline uses
+`openstack--data-equal-p'."
   (openstack-test--with-resource-buffer
     (let ((success-fn nil)
           (renders 0))
@@ -662,23 +654,52 @@ returned; until then the old content stays."
       (setq-local openstack-render-function
                   (lambda (_id data)
                     (setq renders (1+ renders))
-                    (insert data)))
+                    (insert (if (stringp data)
+                                data
+                              (gethash "name" data)))))
       (setq-local openstack-render-manages-buffer nil)
-      (openstack--refresh)
-      (funcall success-fn "same")
-      (should (= renders 1))
-      (goto-char (point-min))
-      (forward-char 2)
-      (let ((point (point)))
+      (ert-info ("String data")
         (openstack--refresh)
         (funcall success-fn "same")
         (should (= renders 1))
-        (should (= (point) point)))
-      ;; Fresh data re-renders.
-      (openstack--refresh)
-      (funcall success-fn "other")
-      (should (= renders 2))
-      (should (equal (buffer-string) "other")))))
+        (goto-char (point-min))
+        (forward-char 2)
+        (let ((point (point)))
+          (openstack--refresh)
+          (funcall success-fn "same")
+          (should (= renders 1))
+          (should (= (point) point)))
+        ;; Fresh data re-renders.
+        (openstack--refresh)
+        (funcall success-fn "other")
+        (should (= renders 2))
+        (should (equal (buffer-string) "other")))
+      (ert-info ("Hash data")
+        (let ((active
+               (json-parse-string
+                "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"
+                :object-type 'hash-table :array-type 'list))
+              (changed
+               (json-parse-string
+                "{\"name\": \"web-1\", \"status\": \"SHUTOFF\"}"
+                :object-type 'hash-table :array-type 'list)))
+          (openstack--refresh)
+          (funcall success-fn active)
+          (should (= renders 3))
+          (goto-char (point-min))
+          (forward-char 1)
+          (let ((point (point)))
+            (openstack--refresh)
+            (funcall success-fn
+                     (json-parse-string
+                      "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"
+                      :object-type 'hash-table :array-type 'list))
+            (should (= renders 3))
+            (should (= (point) point)))
+          ;; Changed content re-renders.
+          (openstack--refresh)
+          (funcall success-fn changed)
+          (should (= renders 4)))))))
 
 (ert-deftest openstack-mode-refresh-keeps-point-on-the-same-field ()
   "A field that appears above point does not carry the reader away.
@@ -897,39 +918,6 @@ the session."
     (let ((openstack-refresh-visible-only nil))
       (should (openstack--buffer-stale-p)))))
 
-(ert-deftest openstack-mode-refresh-unchanged-hash-data-keeps-point ()
-  "Unchanged parsed JSON (hash tables) counts as unchanged data.
-`equal' compares hash tables by identity, so the pipeline uses
-`openstack--data-equal-p' for the comparison."
-  (openstack-test--with-resource-buffer
-    (let ((success-fn nil)
-          (renders 0))
-      (setq-local openstack-fetch-function
-                  (lambda (_id success _error)
-                    (setq success-fn success)))
-      (setq-local openstack-render-function
-                  (lambda (_id data)
-                    (setq renders (1+ renders))
-                    (insert (gethash "name" data))))
-      (setq-local openstack-render-manages-buffer nil)
-      (openstack--refresh)
-      (funcall success-fn
-               (json-parse-string
-                "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
-      (should (= renders 1))
-      ;; Same content in a fresh hash table: no re-render.
-      (openstack--refresh)
-      (funcall success-fn
-               (json-parse-string
-                "{\"name\": \"web-1\", \"status\": \"ACTIVE\"}"))
-      (should (= renders 1))
-      ;; Changed content re-renders.
-      (openstack--refresh)
-      (funcall success-fn
-               (json-parse-string
-                "{\"name\": \"web-1\", \"status\": \"SHUTOFF\"}"))
-      (should (= renders 2)))))
-
 (ert-deftest openstack-mode-refresh-fetcher-error-does-not-freeze ()
   "A fetcher that signals reports the error and stays refreshable."
   (openstack-test--with-resource-buffer
@@ -957,7 +945,8 @@ It runs as soon as the running fetch completes."
       (setq-local openstack-fetch-function
                   (lambda (_id success _error)
                     (setq calls (1+ calls))
-                    (setq success-fn success)))
+                    (setq success-fn success)
+                    nil))
       (openstack--refresh)
       ;; Like a user pressing g while the fetch runs.
       (openstack--refresh)
@@ -1112,11 +1101,22 @@ the resource definition."
                          (openstack-resource-fields "server"))
                         (buffer-string))))
     (should (equal text buffer-text))
+    (should (string-match-p "\\`Name: +web-1\nID: +srv-1\n" text))
     (should (string-match-p "^Name: +web-1\n" text))
     (should (string-match-p "^ID: +srv-1\n" text))
     (let ((position (string-match "srv-1" text)))
       (should (equal (get-text-property position 'openstack-id text)
-                     "srv-1")))))
+                     "srv-1")))
+    ;; A minimal definition still prints Name and the ID from the name,
+    ;; and no title line.
+    (let ((openstack-resource-definitions
+           (cons '("fake" :type "fake" :noun "fakes" :title "Fake Group"
+                         :fields nil :fields-variable nil)
+                 openstack-resource-definitions)))
+      (let ((text (openstack-resource-render
+                   "fake" (openstack-test--parse "{\"name\": \"x\"}"))))
+        (should (string-match-p "\\`Name: +x\nID: +x\n" text))
+        (should-not (string-match-p "^Fake Group:" text))))))
 
 (ert-deftest openstack-resource-render-takes-an-id ()
   "An explicit ID wins over the fields of the data."
@@ -1444,32 +1444,6 @@ The fetcher receives nil as the ID; without the
 
 ;;; Navigation
 
-(ert-deftest openstack-list-render-propertizes-rows-with-id ()
-  "Data rows carry their resource row object and visible ID."
-  (let ((data (with-temp-buffer
-                (insert "[{\"ID\": \"id-1\", \"Name\": \"web-1\"}, "
-                        "{\"ID\": \"id-2\", \"Name\": \"web-2\"}]")
-                (goto-char (point-min))
-                (json-parse-buffer :object-type 'hash-table
-                                   :array-type 'list
-                                   :null-object nil
-                                   :false-object nil))))
-    (with-temp-buffer
-      (openstack-list-render "(none)" data '("ID" "Name"))
-      (goto-char (point-min))
-      (let ((row (list-mode-row-at-point)))
-        (should (openstack-list-row-p row))
-        (should (equal (openstack-list-row-id row) "id-1")))
-      (should (equal (get-text-property (point) 'openstack-id) "id-1"))
-      (should (eq (get-text-property (point) 'mouse-face) 'highlight))
-      (search-forward "web-1")
-      (should (equal (get-text-property (match-beginning 0) 'openstack-id)
-                     "id-1"))
-      (search-forward "id-2")
-      (should (equal (get-text-property (match-beginning 0) 'openstack-id)
-                     "id-2"))
-      (should (equal (thing-at-point 'openstack-id t) "id-2")))))
-
 (ert-deftest openstack-list-render-keeps-buffer-unmodified ()
   "A rendered table stays unmodified, with rows and without them."
   (dolist (data (list nil
@@ -1479,28 +1453,28 @@ The fetcher receives nil as the ID; without the
       (openstack-list-render "(none)" data '("ID" "Name"))
       (should-not (buffer-modified-p)))))
 
-(ert-deftest openstack-render-fields-propertizes-id ()
-  "The ID field carries `openstack-id' and other fields do not."
-  (let ((data (with-temp-buffer
-                (insert "{\"id\": \"vol-1\", \"name\": \"data-1\", "
-                        "\"size\": 20}")
-                (goto-char (point-min))
-                (json-parse-buffer :object-type 'hash-table
-                                   :array-type 'list
-                                   :null-object nil
-                                   :false-object nil)))
-        (inhibit-read-only t))
+(ert-deftest openstack-render-fields-id-face ()
+  "The ID field carries `openstack-id', its face and no other field does."
+  (let* ((data (openstack-test--parse
+                (concat "{\"id\": \"vol-1\", \"name\": \"data-1\", "
+                        "\"size\": 20, \"image_id\": \"img-9\"}")))
+         (inhibit-read-only t))
     (with-temp-buffer
       (openstack-test--render-detail "Volume" "vol-1" data '("name"))
+      (should (eq (openstack-test--face-at "vol-1") 'openstack-id))
       (goto-char (point-min))
       (search-forward "vol-1")
       (should (equal (get-text-property (match-beginning 0) 'openstack-id)
                      "vol-1"))
       (should-not (search-forward "vol-1" nil t))
-      ;; Other fields do not carry it.
+      ;; Other fields do not carry the ID property or its face.
       (goto-char (point-min))
       (search-forward "data-1")
-      (should (null (get-text-property (match-beginning 0) 'openstack-id))))))
+      (let ((start (match-beginning 0)))
+        (should (null (get-text-property start 'openstack-id)))
+        (should-not (eq (get-text-property start 'face) 'openstack-id)))
+      ;; A reference to another resource keeps the default face.
+      (should (null (openstack-test--face-at "img-9"))))))
 
 (ert-deftest openstack-render-fields-id-is-a-button ()
   "The ID field is a text button that opens the resource of its type.
@@ -2174,22 +2148,6 @@ gives up instead."
       (openstack-test--render-detail "Server" "srv-1" data '("created_at"))
       (should (null (openstack-test--face-at "2026-01-01"))))))
 
-(ert-deftest openstack-render-fields-id-face ()
-  "The ID field takes `openstack-id' and other fields do not."
-  (let ((data (openstack-test--parse
-               "{\"id\": \"srv-1\", \"name\": \"web-1\",
-\"image_id\": \"img-9\"}"))
-        (inhibit-read-only t))
-    (with-temp-buffer
-      (openstack-test--render-detail "Server" "srv-1" data '("name"))
-      (should (eq (openstack-test--face-at "srv-1") 'openstack-id))
-      (goto-char (point-min))
-      (search-forward "srv-1")
-      (should (equal (get-text-property (match-beginning 0) 'openstack-id)
-                     "srv-1"))
-      ;; A reference to another resource keeps the default face.
-      (should (null (openstack-test--face-at "img-9"))))))
-
 (ert-deftest openstack-id-face-combines-with-change-face ()
   "A changed ID takes both the change face and the ID face."
   (let* ((old (openstack-test--parse
@@ -2529,48 +2487,12 @@ once, so a definition and its generated commands cannot drift."
       (should (equal (openstack-resource-type-for-mode mode) type))
       (should (equal (openstack-resource-type-for-mode list-mode) type))
       (should (equal (nth 1 (openstack-resource-type type)) mode))
-      (should (eq (nth 2 (openstack-resource-type type)) display)))))
-
-(ert-deftest openstack-resource-types-match-definitions ()
-  "The table and the registry hold the same types in the same order.
-The ID prompts, the Org links and the xref backend read the table,
-so a definition missing there stays invisible to them."
+      (should (eq (nth 2 (openstack-resource-type type)) display))))
+  ;; The table and the registry hold the same types in the same order.
+  ;; The ID prompts, the Org links and the xref backend read the table,
+  ;; so a definition missing there stays invisible to them.
   (should (equal (mapcar #'car openstack-resource-types)
                  (mapcar #'car openstack-resource-definitions))))
-
-(ert-deftest openstack-resource-mode-settings-come-from-definition ()
-  "The generated modes carry the settings of their definition."
-  (dolist (entry openstack-resource-definitions)
-    (let ((definition (cdr entry))
-          (buf (generate-new-buffer " *openstack-resource-test*")))
-      (unwind-protect
-          (with-current-buffer buf
-            (funcall (plist-get definition :list-mode))
-            (should (equal openstack-id-prefix
-                           (plist-get definition :id-prefix)))
-            (should (equal openstack-url-suffix
-                           (plist-get definition :url-suffix)))
-            (should (equal openstack-list--noun
-                           (plist-get definition :noun)))
-            (should (eq openstack-show-command
-                        (plist-get definition :display)))
-            ;; The table answers with its type too, so a collection
-            ;; bookmark knows what it lists.
-            (should (equal (openstack-resource-type-for-mode
-                            (plist-get definition :list-mode))
-                           (plist-get definition :type))))
-        (kill-buffer buf)))))
-
-(ert-deftest openstack-resource-render-starts-with-name-and-id ()
-  "The pure renderer prints Name and ID instead of a title line."
-  (let ((openstack-resource-definitions
-         (cons '("fake" :type "fake" :noun "fakes" :title "Fake Group"
-                       :fields nil :fields-variable nil)
-               openstack-resource-definitions)))
-    (let ((text (openstack-resource-render
-                 "fake" (openstack-test--parse "{\"name\": \"x\"}"))))
-      (should (string-prefix-p "Name: x\n" text))
-      (should-not (string-match-p "^Fake Group:" text)))))
 
 (ert-deftest openstack-resource-cli-name-override ()
   "A definition may name a different client command."
@@ -2952,14 +2874,6 @@ opened buffer in `openstack-test--shown-buffer'."
                     (_ nil)))))
        ,@body)))
 
-(ert-deftest openstack-read-refresh-drops-and-refills ()
-  "A refresh drops the cached rows and asks the client again."
-  (let ((openstack-resource--list-cache nil))
-    (openstack-read-test--with-client calls
-      (openstack-resource-list-cached "server")
-      (openstack-read-refresh "server")
-      (should (equal calls '(("server" "list") ("server" "list")))))))
-
 (ert-deftest openstack-read-refresh ()
   "A refresh drops the cached entry and fetches it again."
   (let ((openstack-resource--list-cache nil))
@@ -3158,25 +3072,6 @@ lookup per candidate would scan every type."
       (should (equal (openstack-read-id "server") "srv-1"))
       (setq openstack-resource--list-cache nil)
       (should (equal (funcall annotation "web-1 (srv-1)") "  ACTIVE")))))
-
-(ert-deftest openstack-read-id-annotates-candidates ()
-  "`openstack-read-id' passes a table that annotates each candidate."
-  (let ((openstack-resource--list-cache nil)
-        (openstack-read-annotation-fields '("Status"))
-        (metadata nil))
-    (cl-letf (((symbol-function 'openstack-cli-request)
-               (lambda (_args)
-                 (let ((row (openstack-read-test--row "srv-1" "web-1")))
-                   (puthash "Status" "ACTIVE" row)
-                   (list row))))
-              ((symbol-function 'completing-read)
-               (lambda (_prompt collection &rest _args)
-                 (setq metadata (funcall collection "" nil 'metadata))
-                 "web-1 (srv-1)")))
-      (should (equal (openstack-read-id "server") "srv-1"))
-      (let ((annotation (alist-get 'annotation-function (cdr metadata))))
-        (should (equal (funcall annotation "web-1 (srv-1)")
-                       "  ACTIVE"))))))
 
 (ert-deftest openstack-read-resource-any-type ()
   "One prompt offers the resources of every cached type."

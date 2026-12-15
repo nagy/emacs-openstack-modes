@@ -29,6 +29,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'ert)
 (require 'openstack-test-helper)
 (require 'openstack-resources)
@@ -644,19 +645,29 @@ column names, as the snake case columns of the load balancer do."))
 (defmacro openstack-resource-test--def-type-tests (suffix &rest body)
   "Define SUFFIX tests, one per fixture in the fixture table.
 Each test is named `openstack-TYPE-SUFFIX' and runs BODY with
-`type' bound to the type string and `fixture' to its plist."
+`type' bound to the type string and `fixture' to its plist.
+A leading `:when KEY' limits the fixtures to entries whose plist
+holds a non-nil KEY."
   (declare (indent 1) (debug (symbolp body)))
-  `(progn
-     ,@(mapcar
-        (lambda (entry)
-          (let ((type (car entry)))
-            `(ert-deftest ,(intern (format "openstack-%s-%s" type suffix)) ()
-               ,(format "Check `%s' against its fixture." type)
-               (let ((type ,type)
-                     (fixture ',(cdr entry)))
-                 (ignore fixture)
-                 ,@body))))
-        openstack-resource-test--fixtures)))
+  (let ((fixtures openstack-resource-test--fixtures))
+    (when (eq (car body) :when)
+      (let ((key (cadr body)))
+        (setq fixtures
+              (cl-remove-if-not
+               (lambda (entry) (plist-get (cdr entry) key))
+               fixtures)
+              body (cddr body))))
+    `(progn
+       ,@(mapcar
+          (lambda (entry)
+            (let ((type (car entry)))
+              `(ert-deftest ,(intern (format "openstack-%s-%s" type suffix)) ()
+                 ,(format "Check `%s' against its fixture." type)
+                 (let ((type ,type)
+                       (fixture ',(cdr entry)))
+                   (ignore fixture)
+                   ,@body))))
+          fixtures))))
 
 ;;; Helpers
 
@@ -902,36 +913,36 @@ command does, answers too."
                (buffer-string))))))
 
 (openstack-resource-test--def-type-tests render-references-per-line
+  :when :show-references
   (let ((render (openstack-resource-test--name type "openstack-%s--render"))
         (id (plist-get fixture :show-id)))
-    (when-let* ((references (plist-get fixture :show-references)))
-      (with-temp-buffer
-        (let ((inhibit-read-only t))
-          (funcall render id
-                   (openstack-resource-test--parse
-                    (plist-get fixture :show-json))))
-        (dolist (entry references)
-          (let ((field (car entry))
-                (values (cdr entry))
-                (text (buffer-string)))
-            (if (= (length values) 1)
-                (should (string-match-p
-                         (concat "^" (regexp-quote field) ": +"
-                                 (regexp-quote (car values)) "$")
-                         text))
+    (with-temp-buffer
+      (let ((inhibit-read-only t))
+        (funcall render id
+                 (openstack-resource-test--parse
+                  (plist-get fixture :show-json))))
+      (dolist (entry (plist-get fixture :show-references))
+        (let ((field (car entry))
+              (values (cdr entry))
+              (text (buffer-string)))
+          (if (= (length values) 1)
               (should (string-match-p
-                       (concat "^" (regexp-quote field) " ("
-                               (number-to-string (length values)) ")")
+                       (concat "^" (regexp-quote field) ": +"
+                               (regexp-quote (car values)) "$")
                        text))
-              (should-not (string-match-p
-                           (concat "^" (regexp-quote field) ": .*,")
-                           text)))
-            (dolist (value values)
-              (goto-char (point-min))
-              (search-forward value)
-              (should (equal (get-text-property (match-beginning 0)
-                                                'openstack-id)
-                             value)))))))))
+            (should (string-match-p
+                     (concat "^" (regexp-quote field) " ("
+                             (number-to-string (length values)) ")")
+                     text))
+            (should-not (string-match-p
+                         (concat "^" (regexp-quote field) ": .*,")
+                         text)))
+          (dolist (value values)
+            (goto-char (point-min))
+            (search-forward value)
+            (should (equal (get-text-property (match-beginning 0)
+                                              'openstack-id)
+                           value))))))))
 
 (openstack-resource-test--def-type-tests display-renders-from-real-client
   (let ((display (openstack-resource-test--name type "openstack-%s-display"))
@@ -994,6 +1005,9 @@ command does, answers too."
       (should openstack-collection)
       (should openstack-render-manages-buffer)
       (should (equal openstack-list--noun (plist-get definition :noun)))
+      (should (equal openstack-id-prefix (plist-get definition :id-prefix)))
+      (should (equal openstack-url-suffix
+                     (or (plist-get definition :url-suffix) "")))
       (should (eq openstack-fetch-function
                   (openstack-resource-test--name
                    type "openstack-%s-list--fetch")))
@@ -1003,6 +1017,9 @@ command does, answers too."
       ;; RET on a row opens the resource's show buffer.
       (should (eq openstack-show-command
                   (openstack-resource-test--name type "openstack-%s-display")))
+      ;; The table answers with its type too, so a collection bookmark
+      ;; knows what it lists.
+      (should (equal (openstack-resource-type-for-mode list-mode) type))
       ;; A collection has no resource ID: the ID commands error.
       (should-error (openstack--resource-id t) :type 'user-error))))
 

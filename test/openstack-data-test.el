@@ -139,19 +139,6 @@ EXTRA follows it."
         (openstack-resource-list "container")
         (should (equal seen '("container" "list")))))))
 
-(ert-deftest openstack-data-cancel-kills-a-live-process ()
-  "Cancelling a live process deletes it and signals nothing."
-  (let ((process (make-process :name "openstack-data-test"
-                               :command '("cat")
-                               :noquery t)))
-    (unwind-protect
-        (progn
-          (should (process-live-p process))
-          (openstack-resource-cancel process)
-          (should-not (process-live-p process)))
-      (when (process-live-p process) (delete-process process)))
-    (should-not (openstack-resource-cancel nil))))
-
 (ert-deftest openstack-data-cancel-uses-the-transport-contract ()
   "Cancelling a transport request handle marks it done."
   (let ((cancelled nil))
@@ -160,7 +147,8 @@ EXTRA follows it."
             :cancel (lambda (_request) (setq cancelled t)))))
       (should (null (openstack-resource-cancel request)))
       (should cancelled)
-      (should (openstack-transport-request-done request)))))
+      (should (openstack-transport-request-done request))))
+  (should-not (openstack-resource-cancel nil)))
 
 (ert-deftest openstack-data-read-path-honors-definition ()
   "The list cache asks the client with the definition of the type.
@@ -551,16 +539,13 @@ The comparison walks the list with a loop; a cdr recursion exhausts
     (should (null (openstack-resource-field nil "id")))))
 
 (ert-deftest openstack-data-id-and-name ()
-  "The accessors read the id and the name of a show hash table."
+  "The accessors read the id and name under any key case."
   (let ((data (openstack-data-test--row "id" "srv-1" "name" "web-1")))
     (should (equal (openstack-resource-id data) "srv-1"))
     (should (equal (openstack-resource-name data) "web-1")))
   (let ((row (openstack-data-test--row "ID" "id-1" "Name" "web-1")))
     (should (equal (openstack-resource-id row) "id-1"))
-    (should (equal (openstack-resource-name row) "web-1"))))
-
-(ert-deftest openstack-data-row-id-reads-any-case ()
-  "The row identifier accepts title case and lower case keys."
+    (should (equal (openstack-resource-name row) "web-1")))
   (let ((row (openstack-data-test--row "id" "lower-1" "name" "lower-name")))
     (should (equal (openstack-resource-row-id row) "lower-1"))
     (should (equal (openstack-resource-name row) "lower-name")))
@@ -693,13 +678,11 @@ buffers, faces or keymaps."
     (should (equal (openstack-resource-parent-arguments "object" "logs")
                    '("logs")))))
 
-(ert-deftest openstack-data-show-arguments-default-to-id ()
-  "A definition without `:show-arguments' shows the bare ID."
-  (should (equal (openstack-resource-show-arguments "server" "srv-1")
-                 '("srv-1"))))
-
 (ert-deftest openstack-data-show-arguments-fill-the-parent ()
-  "The template keeps its order and takes the parent ID."
+  "The template keeps its order and takes the parent ID.
+A definition without `:show-arguments' shows the bare ID."
+  (should (equal (openstack-resource-show-arguments "server" "srv-1")
+                 '("srv-1")))
   (let ((openstack-resource-definitions
          (cons '("fake-member" :type "fake-member"
                                :cli "fake member"

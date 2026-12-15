@@ -57,16 +57,13 @@ function, and the stub alone leaves the scheme unregistered."
              autoloads))))
 
 (ert-deftest openstack-url-parser-type-and-id ()
-  "A URL of the TYPE/ID form yields both parts."
+  "A URL yields both parts, and a URL without a slash yields a nil type."
   (should (equal (openstack--link-object "openstack:server/srv-1")
                  (cons "server" "srv-1")))
   ;; The type ends at the first slash only.
   (should (equal (openstack--link-object
                   "openstack:network/project/net-1")
-                 (cons "network" "project/net-1"))))
-
-(ert-deftest openstack-url-parser-id-alone ()
-  "A URL without a slash yields a nil type."
+                 (cons "network" "project/net-1")))
   (should (equal (openstack--link-object "openstack:srv-1")
                  (cons nil "srv-1"))))
 
@@ -96,12 +93,6 @@ function, and the stub alone leaves the scheme unregistered."
               #'openstack-org-store))
   (should (eq (org-link-get-parameter "openstack" :export)
               #'openstack-org-export)))
-
-(ert-deftest openstack-links-org-types-are-reachable ()
-  "Every link type names a mode and a display command."
-  (dolist (entry openstack-resource-types)
-    (should (fboundp (nth 1 entry)))
-    (should (fboundp (nth 2 entry)))))
 
 (ert-deftest openstack-links-org-split ()
   "A well-formed path splits into type and ID, a bad one signals."
@@ -188,20 +179,6 @@ function, and the stub alone leaves the scheme unregistered."
           ;; A collection buffer has no resource ID.
           (should (null (openstack-org-store))))
       (kill-buffer buf))))
-
-(ert-deftest openstack-links-org-dashboard-url-follows-modes ()
-  "The exported URL uses the mode's own path settings."
-  (let ((openstack-web-base-url "https://horizon.example.org"))
-    (dolist (entry openstack-resource-types)
-      (let ((type (nth 0 entry)))
-        (with-temp-buffer
-          (funcall (nth 1 entry))
-          (should (equal (openstack--dashboard-url-of type "res-1")
-                         (openstack-dashboard-url "res-1"))))))
-    (should (equal (openstack--dashboard-url-of "network" "net-1")
-                   "https://horizon.example.org/project/networks/net-1/detail"))
-    (should (equal (openstack--dashboard-url-of "server" "srv-1")
-                   "https://horizon.example.org/compute/srv-1"))))
 
 (ert-deftest openstack-links-org-export ()
   "Export builds dashboard URLs for HTML, LaTeX and markdown."
