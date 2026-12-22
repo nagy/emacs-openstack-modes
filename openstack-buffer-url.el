@@ -38,9 +38,8 @@
 ;; without `openstack-web-base-url'.
 ;;
 ;; Requiring the module adds the provider to
-;; `buffer-url-provider-functions' when `buffer-url' loads, and the
-;; installed autoloads queue the same registration before the module
-;; loads:
+;; `buffer-url-provider-functions', and the installed autoloads add it
+;; before the module loads:
 ;;
 ;;   (require 'openstack-buffer-url)
 
@@ -64,8 +63,7 @@ core Horizon detail page."
         (user-error nil)))))
 
 ;;;###autoload
-(with-eval-after-load 'buffer-url
-  (add-hook 'buffer-url-provider-functions #'openstack-buffer-url))
+(add-hook 'buffer-url-provider-functions #'openstack-buffer-url)
 
 (provide 'openstack-buffer-url)
 ;;; openstack-buffer-url.el ends here

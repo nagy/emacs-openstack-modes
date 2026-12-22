@@ -96,14 +96,14 @@
 ;;; Autoloads
 
 (ert-deftest openstack-buffer-url-autoloads-register-provider ()
-  "The autoloads add the provider when `buffer-url' loads."
+  "The autoloads add the provider to the `buffer-url' hook."
   (let ((autoloads (openstack-test--autoloads "openstack-buffer-url.el")))
     (should (string-match-p
              "^(autoload 'openstack-buffer-url \"openstack-buffer-url\""
              autoloads))
     (should (string-match-p
              (regexp-quote
-              "(with-eval-after-load 'buffer-url (add-hook 'buffer-url-provider-functions #'openstack-buffer-url))")
+              "(add-hook 'buffer-url-provider-functions #'openstack-buffer-url)")
              autoloads))))
 
 (provide 'openstack-buffer-url-test)

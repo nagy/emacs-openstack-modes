@@ -129,13 +129,15 @@ range of rows yields a range of IDs.")
   "Install the evil bindings of show buffers.
 Do not enable this mode directly: enable `openstack-evil-mode'."
   :group 'openstack
-  :lighter nil)
+  :lighter nil
+  :interactive nil)
 
 (define-minor-mode openstack-evil-list-mode
   "Install the evil bindings of list buffers.
 Do not enable this mode directly: enable `openstack-evil-mode'."
   :group 'openstack
   :lighter nil
+  :interactive nil
   (when (and openstack-evil-list-mode
              (fboundp 'list-mode-evil-mode)
              (bound-and-true-p list-mode-evil-mode))
@@ -256,6 +258,7 @@ maps."
   :global t
   :group 'openstack
   :lighter nil
+  :interactive (openstack-mode openstack-list-mode)
   (if openstack-evil-mode
       (progn
         (add-hook 'after-change-major-mode-hook

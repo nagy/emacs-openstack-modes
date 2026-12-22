@@ -1001,7 +1001,7 @@ or unknown command signals a `user-error'."
 (defun openstack--mouse-visit (event)
   "Move point to mouse EVENT and follow the value or button there.
 An ordinary field keeps only the new point."
-  (interactive "e")
+  (interactive "e" openstack-mode)
   (mouse-set-point event)
   (cond
    ((list-value-at-point)
@@ -1693,7 +1693,8 @@ resource type and the ID, or from the type and `list' in a
 collection buffer."
   (interactive
    (list (read-file-name "Export OpenStack JSON to: " nil
-                         (openstack--export-file-name))))
+                         (openstack--export-file-name)))
+   openstack-mode openstack-list-mode)
   (unless (derived-mode-p 'openstack-mode 'openstack-list-mode)
     (user-error "Not an OpenStack buffer"))
   (unless openstack--rendered

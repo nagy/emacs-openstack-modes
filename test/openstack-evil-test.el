@@ -245,5 +245,12 @@ reaches the two commands without a state binding."
     (should (eq (key-binding [mouse-9]) #'openstack-next-sibling))
     (should (eq (key-binding [mouse-8]) #'openstack-previous-sibling))))
 
+(ert-deftest openstack-evil-command-modes ()
+  "The evil layer hides its local modes and tags its global mode."
+  (dolist (mode '(openstack-evil-show-mode openstack-evil-list-mode))
+    (should-not (commandp mode)))
+  (should (equal (command-modes 'openstack-evil-mode)
+                 '(openstack-mode openstack-list-mode))))
+
 (provide 'openstack-evil-test)
 ;;; openstack-evil-test.el ends here

@@ -182,7 +182,10 @@ commands of an OpenStack buffer and `M-x' can hide them elsewhere."
                    (openstack-list-toggle-expansion openstack-list-mode)
                    (openstack-list-mouse-toggle openstack-list-mode)
                    (openstack-list-narrow openstack-list-mode)
-                   (openstack-list-widen openstack-list-mode)))
+                   (openstack-list-widen openstack-list-mode)
+                   (openstack-export-json
+                    openstack-mode openstack-list-mode)
+                   (openstack--mouse-visit openstack-mode)))
     (should (equal (command-modes (car entry)) (cdr entry))))
   (dolist (command '(openstack-display openstack-read-refresh
                      openstack-open-id openstack-copy-id
