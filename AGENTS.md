@@ -40,9 +40,10 @@ tests do.
 - A resource show buffer derives from `list-detail-mode`. Its row is an
   `openstack-detail-row` that includes `list-row` and answers
   `list-row-details`; a collection row answers the same map through the shared
-  builder. Use the typed value protocol of `list-mode-value` for links and
-  faces. The console log is the only raw-text renderer and opts out with
-  `openstack-render-manages-buffer` nil.
+  builder. Use the typed value protocol of `list-mode-value` for links,
+  timestamps and faces; a date field formats locally through `list-time`
+  and `list-format-time`. The console log is the only raw-text renderer
+  and opts out with `openstack-render-manages-buffer` nil.
 - `openstack.el` is the entry library and the package name. The optional layers
   (`openstack-links`, `openstack-buffer-url`, `openstack-evil`) stay out of it.
 - A resource type is one `openstack-define-resource` form in

@@ -604,6 +604,7 @@ Every face inherits a standard face, so a theme needs no OpenStack-specific setu
 Field labels use =openstack-field-name=, fetch errors =openstack-error=, changed values =openstack-field-changed=, dates =openstack-date= (inheriting =org-date=), and resource IDs =openstack-id= (inheriting =marginalia-number=).
 The ID face covers the ID field of a show buffer and the ID column of a list.
 The default date fields are =created_at=, =updated_at=, =launched_at=, =terminated_at=, =deleted_at=, and =timestamp=.
+A parseable date formats in local time through =list-time= and =list-format-time=.
 Setting =openstack-date-fields= to nil renders dates with the default face.
 
 A =properties= hash table prints as a foldable section sorted by key instead of one JSON dump.

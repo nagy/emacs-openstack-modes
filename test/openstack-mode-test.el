@@ -2115,28 +2115,33 @@ gives up instead."
     (should (facep (cdr entry)))))
 
 (ert-deftest openstack-render-fields-date-face ()
-  "A date field renders with `openstack-date'."
-  (let ((data (openstack-test--parse
-               "{\"id\": \"srv-1\", \"created_at\": \"2026-01-01T10:00:00Z\", \
+  "A date field renders locally with `openstack-date'."
+  (let* ((stamp "2026-01-01T10:00:00Z")
+         (expected (format-time-string list-time-default-format
+                                       (date-to-time stamp)))
+         (data (openstack-test--parse
+                "{\"id\": \"srv-1\", \"created_at\": \"2026-01-01T10:00:00Z\", \
 \"name\": \"web-1\"}"))
-        (inhibit-read-only t))
+         (inhibit-read-only t))
     (with-temp-buffer
       (openstack-test--render-detail "Server" "srv-1" data
                                      '("name" "created_at"))
-      (should (eq (openstack-test--face-at "2026-01-01T10:00:00Z")
-                  'openstack-date))
+      (should (eq (openstack-test--face-at expected) 'openstack-date))
       (should (null (openstack-test--face-at "web-1"))))))
 
 (ert-deftest openstack-render-fields-date-face-in-list ()
-  "A date column of a collection takes `openstack-date'."
-  (let ((rows (openstack-test--parse
-               "[{\"ID\": \"srv-1\", \"Name\": \"web-1\", \
+  "A date column of a collection formats locally with `openstack-date'."
+  (let* ((stamp "2026-01-01T10:00:00Z")
+         (expected (format-time-string list-time-default-format
+                                       (date-to-time stamp)))
+         (rows (openstack-test--parse
+                "[{\"ID\": \"srv-1\", \"Name\": \"web-1\", \
 \"Updated At\": \"2026-01-01T10:00:00Z\"}]")))
     (with-temp-buffer
       (openstack-list-render "(no servers)" rows
                              '("ID" "Name" "Updated At"))
       (goto-char (point-min))
-      (search-forward "2026-01-01T10:00:00Z")
+      (search-forward expected)
       (should (eq (get-text-property (match-beginning 0) 'face)
                   'openstack-date)))))
 
@@ -2146,11 +2151,13 @@ gives up instead."
                "{\"id\": \"srv-1\", \"updated_at\": \"2026-01-01\"}"))
          (new (openstack-test--parse
                "{\"id\": \"srv-1\", \"updated_at\": \"2026-01-02\"}"))
+         (expected (format-time-string list-time-default-format
+                                       (date-to-time "2026-01-02")))
          (inhibit-read-only t))
     (with-temp-buffer
       (let ((openstack--previous-data old))
         (openstack-test--render-detail "Server" "srv-1" new '("updated_at")))
-      (should (equal (openstack-test--face-at "2026-01-02")
+      (should (equal (openstack-test--face-at expected)
                      '(openstack-field-changed openstack-date))))))
 
 (ert-deftest openstack-date-fields-can-be-disabled ()
@@ -2162,6 +2169,25 @@ gives up instead."
     (with-temp-buffer
       (openstack-test--render-detail "Server" "srv-1" data '("created_at"))
       (should (null (openstack-test--face-at "2026-01-01"))))))
+
+(ert-deftest openstack-date-keeps-a-propertized-stamp ()
+  "A date keeps the properties that `list-format-time' returns."
+  (let ((stamp (concat (propertize "260101"
+                                   'face '(:foreground "#00a3a0"))
+                       (propertize "1000"
+                                   'face '(italic org-agenda-date)))))
+    (put-text-property 0 (length stamp) 'help-echo
+                       "2026-01-01 10:00" stamp)
+    (cl-letf (((symbol-function 'list-format-time)
+               (lambda (&rest _) stamp)))
+      (let ((text (openstack--detail-leaf
+                   "created_at" "2026-01-01T10:00:00Z" nil)))
+        (should (equal (substring-no-properties stamp)
+                       (substring-no-properties text)))
+        (should (eq (get-text-property 0 'face text)
+                    (get-text-property 0 'face stamp)))
+        (should (equal "2026-01-01 10:00"
+                       (get-text-property 0 'help-echo text)))))))
 
 (ert-deftest openstack-id-face-combines-with-change-face ()
   "A changed ID takes both the change face and the ID face."

@@ -2243,6 +2243,15 @@ PARENT-ID is the parent ID of the target resource, if any."
   (list-value-text (openstack-link-create
                     :text text :type type :id id :parent parent-id)))
 
+(defun openstack--date-value (field value face)
+  "Return date FIELD VALUE as a `list-time' value, or nil.
+FACE paints a plain stamp."
+  (when (and (openstack--date-field-p field)
+             (stringp value))
+    (let ((time (ignore-errors (date-to-time value))))
+      (when time
+        (list-time-create :time time :face face)))))
+
 (defun openstack--detail-text (text face)
   "Return TEXT with FACE under both face properties."
   (if face
@@ -2252,9 +2261,12 @@ PARENT-ID is the parent ID of the target resource, if any."
 (defun openstack--detail-leaf (field value changed)
   "Return FIELD with VALUE as display text and its face.
 CHANGED marks a value that differs from the last refresh."
-  (let* ((text (openstack--format-value value field))
-         (face (openstack--cell-face field value changed)))
-    (openstack--detail-text text face)))
+  (let* ((face (openstack--cell-face field value changed))
+         (date (openstack--date-value field value face)))
+    (if date
+        (list-value-text date)
+      (openstack--detail-text
+       (openstack--format-value value field) face))))
 
 (defun openstack--detail-reference (field value changed parent-id
                                       target-type)
@@ -3276,11 +3288,15 @@ by xref and by commands that read the row text."
          (changed (and previous
                        (not (openstack--data-equal-p value old-value))))
          (face (openstack--cell-face field value changed))
-         (cell (copy-sequence (openstack--format-value value)))
+         (date (openstack--date-value field value face))
+         (cell (copy-sequence
+                (if date
+                    (list-value-text date)
+                  (openstack--format-value value))))
          (id (openstack-list-row-id row))
          (type (openstack-list-row-type row))
          (parent (openstack-list-row-parent-id row)))
-    (when face
+    (when (and face (not date))
       (add-text-properties 0 (length cell) (list 'face face) cell))
     (add-text-properties
      0 (length cell)
