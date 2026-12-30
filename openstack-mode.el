@@ -1322,6 +1322,13 @@ uses underscores, so both spellings match."
     (cl-some (lambda (other) (string-equal-ignore-case other name))
              openstack-date-fields)))
 
+(defun openstack--date-time (field value)
+  "Return date FIELD VALUE as an Emacs time value, or nil."
+  (when (and (openstack--date-field-p field)
+             (stringp value)
+             (not (string-empty-p value)))
+    (ignore-errors (date-to-time value))))
+
 (defun openstack--id-field-p (field)
   "Return non-nil when FIELD names the ID of the resource.
 `RESOURCE show' spells the field `id' and `RESOURCE list' spells
@@ -2125,7 +2132,8 @@ that holds a hash table or another list stays JSON."
 (defun openstack--format-value (value &optional field)
   "Return the display text of one resource field VALUE.
 FIELD, when non-nil, looks up a formatter in
-`openstack-value-formatters' first.  Strings and numbers are
+`openstack-value-formatters' first, then formats a date field in
+local time through `list-format-time'.  Strings and numbers are
 shown as they are (an empty string as a dash); booleans and a
 list of plain values such as the `tags' of an image print as
 text; a field that `openstack-reference-fields' names prints as
@@ -2134,9 +2142,11 @@ back to their JSON encoding."
   (declare (side-effect-free t))
   (let ((formatter (and field
                         (cdr (assoc (downcase field)
-                                    openstack-value-formatters)))))
+                                    openstack-value-formatters))))
+        (time (and field (openstack--date-time field value))))
     (cond
      (formatter (funcall formatter value))
+     (time (list-format-time list-time-default-format time))
      ((null value) "-")
      ((stringp value) (if (string-empty-p value) "-" value))
      ((numberp value) (number-to-string value))
@@ -2246,11 +2256,8 @@ PARENT-ID is the parent ID of the target resource, if any."
 (defun openstack--date-value (field value face)
   "Return date FIELD VALUE as a `list-time' value, or nil.
 FACE paints a plain stamp."
-  (when (and (openstack--date-field-p field)
-             (stringp value))
-    (let ((time (ignore-errors (date-to-time value))))
-      (when time
-        (list-time-create :time time :face face)))))
+  (when-let* ((time (openstack--date-time field value)))
+    (list-time-create :time time :face face)))
 
 (defun openstack--detail-text (text face)
   "Return TEXT with FACE under both face properties."
@@ -3644,7 +3651,8 @@ the whole of its label."
          (setq width
                (max width
                     (string-width
-                     (openstack--format-value (gethash column row))))))))
+                     (openstack--format-value
+                      (gethash column row) column)))))))
    columns))
 
 (defun openstack-list--table-line (cells widths aligns)
@@ -3691,11 +3699,12 @@ ROWS is empty."
                        (openstack-list--table-line
                         (mapcar (lambda (column)
                                   (openstack--format-value
-                                   (gethash column row)))
+                                   (gethash column row) column))
                                 columns)
                         widths aligns))
                      rows)))
-        (concat header "\n" (mapconcat #'identity lines "\n") "\n")))))
+        (substring-no-properties
+         (concat header "\n" (mapconcat #'identity lines "\n") "\n"))))))
 
 (defun openstack-resource-render-list (type rows)
   "Return the display text of resource TYPE for ROWS as a string.

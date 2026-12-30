@@ -1045,7 +1045,12 @@ sees the old mode's fetch and can kill its process; the cached view resets, so t
     (should (equal (openstack--format-value 234881024 "size") "224M"))
     (should (equal (openstack--format-value 0 "Size") "0"))
     (should (equal (openstack--format-value 5 "other") "5"))
-    (should (equal (openstack--format-value nil "size") "-"))))
+    (should (equal (openstack--format-value nil "size") "-")))
+  (let* ((stamp "2026-01-01T10:00:00Z")
+         (expected (format-time-string list-time-default-format
+                                       (date-to-time stamp))))
+    (should (equal expected (openstack--format-value stamp "created_at")))
+    (should (equal stamp (openstack--format-value stamp "name")))))
 
 (ert-deftest openstack-render-fields-orders-and-sorts ()
   "The detail map lists Name and ID first, then FIELDS, then the rest.
@@ -1588,6 +1593,19 @@ dash, exactly as in the buffer."
     (let* ((lines (cdr (split-string text "\n" t)))
            (ends (mapcar #'length lines)))
       (should (equal ends (make-list (length ends) (car ends)))))))
+
+(ert-deftest openstack-list-render-to-string-formats-dates ()
+  "The table string formats date columns in local time."
+  (let* ((stamp "2026-01-01T10:00:00Z")
+         (expected (format-time-string list-time-default-format
+                                       (date-to-time stamp)))
+         (rows (openstack-test--parse
+                (format
+                 "[{\"ID\": \"srv-1\", \"Name\": \"web-1\", \"Updated At\": \"%s\"}]"
+                 stamp)))
+         (text (openstack-resource-render-list "server" rows)))
+    (should (string-match-p (regexp-quote expected) text))
+    (should-not (string-match-p (regexp-quote stamp) text))))
 
 (ert-deftest openstack-list-render-to-string-empty ()
   "An empty list renders the placeholder of the definition."
